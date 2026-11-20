@@ -206,3 +206,14 @@ test("an opted-in single event reads only the selected calendar and event across
   assert.equal(removed.events[0].type, "calendar.event_cancelled");
   assert.notEqual(first.events[0].sourceId, removed.events[0].sourceId);
 });
+
+test("selected occurrence polling pins the original series slot across moves and restarts",()=>{
+  const source=googleSyncSources().find(s=>s.name==="calendar.selected-event");
+  const resource=JSON.stringify(["cal","instance"]);
+  const before={id:"instance",recurringEventId:"series",originalStartTime:{dateTime:"2027-03-14T03:30:00",timeZone:"America/New_York"},etag:"old"};
+  const first=source.parse(before,resource);
+  const moved={...before,originalStartTime:{dateTime:"2027-03-14T07:30:00Z"},start:{dateTime:"2027-03-15T13:00:00Z"},etag:"moved"};
+  assert.equal(source.parse(moved,resource,JSON.parse(JSON.stringify(first.cursor))).events.length,1);
+  assert.throws(()=>source.parse({...moved,recurringEventId:"replacement"},resource,first.cursor),/sync_response_invalid/);
+  assert.throws(()=>source.parse({...moved,originalStartTime:{dateTime:"2027-03-14T08:30:00Z"}},resource,first.cursor),/sync_response_invalid/);
+});

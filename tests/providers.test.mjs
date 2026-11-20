@@ -373,10 +373,10 @@ test("Calendar patches only reviewed fields and verifies retained action, change
     end:{dateTime:"2026-11-20T15:00:00Z"},extendedProperties:{private:{spidermanAction:ctx.actionId}},
     attendees:[{email:"fixture@example.test"}]};
   const provider = new GoogleProvider("google-calendar", async (url, init) => {
-    capture.push({url, init}); return Response.json(echoed);
+    capture.push({url, init}); return Response.json(init.method === "GET" ? {id:"chosen", etag:input.etag} : echoed);
   });
   assert.equal((await provider.execute("calendar.patch",input,ctx)).providerId,"chosen");
-  const {init} = capture[0];
+  const {init} = capture.at(-1);
   assert.equal(init.method,"PATCH"); assert.equal(init.headers["If-Match"],'"v1"');
   assert.deepEqual(Object.keys(JSON.parse(init.body)).sort(),["end","extendedProperties","start","summary"]);
   const operation = provider.manifest.operations.find(op=>op.name==="calendar.patch");
@@ -388,6 +388,37 @@ test("Calendar patches only reviewed fields and verifies retained action, change
   assert.equal(strategy.resolve(echoed,action,input).providerId,"chosen");
   for(const change of [{id:"other"},{summary:"Changed again"},{etag:'"v1"'},{extendedProperties:{}},{status:"cancelled"}])
     assert.equal(strategy.resolve({...echoed,...change},action,input),undefined);
-  const incomplete = new GoogleProvider("google-calendar",async()=>Response.json({id:"chosen"}));
+  const incomplete = new GoogleProvider("google-calendar",async(_url,init)=>Response.json(init.method === "GET" ? {id:"chosen",etag:input.etag} : {id:"chosen"}));
   await assert.rejects(incomplete.execute("calendar.patch",input,ctx),e=>e.code==="calendar_patch_receipt_unverified" && e.uncertain);
+});
+
+test("a reviewed Google tour moves only the pinned occurrence, including across DST", async () => {
+  const ctx = context({accessToken:"fixture"});
+  const binding = {eventId:"instance", recurringEventId:"series", originalStartTime:"2027-11-07T05:30:00Z"};
+  const chosen = {id:"instance", recurringEventId:"series", originalStartTime:{dateTime:"2027-11-07T01:30:00-04:00",timeZone:"America/New_York"},etag:'"before"'};
+  const input = {calendarId:"cal",eventId:"instance",etag:chosen.etag,eventBinding:binding,patch:{
+    start:{dateTime:"2027-11-08T15:00:00Z"},end:{dateTime:"2027-11-08T16:00:00Z"}}};
+  const events = new Map([["instance",chosen],["series",{id:"series",recurrence:["RRULE:FREQ=WEEKLY"]}],["neighbor",{...chosen,id:"neighbor"}]]);
+  const mutations=[];
+  const provider=new GoogleProvider("google-calendar",async(url,init)=>{
+    const id=new URL(url).pathname.split("/").pop(), before=events.get(id);
+    if (init.method==="GET") return Response.json(before);
+    mutations.push(id);
+    const after={...before,...JSON.parse(init.body),etag:'"after"'};
+    events.set(id,after);
+    return Response.json(after);
+  });
+  await provider.execute("calendar.patch",input,ctx);
+  assert.deepEqual(mutations,["instance"]);
+  assert.deepEqual(events.get("series"),{id:"series",recurrence:["RRULE:FREQ=WEEKLY"]});
+  assert.deepEqual(events.get("neighbor"),{...chosen,id:"neighbor"});
+  for (const other of [{...chosen,recurringEventId:"replacement"}, {...chosen,originalStartTime:{dateTime:"2027-11-07T01:30:00-05:00"}},
+    {...chosen,originalStartTime:{dateTime:"2027-11-07T01:30:00",timeZone:"America/New_York"}}, {...chosen,recurrence:["RRULE:FREQ=WEEKLY"]}]) {
+    events.set("instance",other);
+    await assert.rejects(provider.execute("calendar.patch",input,ctx), e=>e.code==="calendar_event_binding_changed");
+  }
+  events.set("instance",chosen);
+  const {eventBinding:unused,...unbound}=input;
+  await assert.rejects(provider.execute("calendar.patch",unbound,ctx),e=>e.code==="calendar_event_binding_changed");
+  assert.equal(mutations.length,1);
 });

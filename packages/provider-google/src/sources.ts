@@ -1,3 +1,4 @@
+import { bindingOf } from "./occurrence.js";
 import type { SyncSource, SourceCursor } from "@splitin/spiderman-core";
 import { ConnectorError } from "@splitin/spiderman-contracts";
 const object = (value: unknown): Record<string, any> => {
@@ -133,14 +134,16 @@ export function googleSyncSources(): SyncSource[] {
       parse(raw, resource, cursor) {
         const { calendarId, eventId } = selectedCalendarEvent(resource);
         const event = object(raw);
-        if (event.id !== eventId) throw new ConnectorError("sync_response_invalid");
+        const binding = bindingOf(event);
+        if (!binding || event.id !== eventId || (cursor?.eventBinding !== undefined && cursor.eventBinding !== JSON.stringify(binding)))
+          throw new ConnectorError("sync_response_invalid");
         const etag = required(event.etag);
         const events = cursor?.etag === etag ? [] : [{
           sourceId: JSON.stringify(["calendar.selected-event", calendarId, eventId, etag]),
           type: event.status === "cancelled" ? "calendar.event_cancelled" : "calendar.event_changed",
           content: { calendarId, event },
         }];
-        return { cursor: { etag }, events };
+        return { cursor: { etag, eventBinding: JSON.stringify(binding) }, events };
       },
     },
     {

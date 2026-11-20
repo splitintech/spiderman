@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { calendarEventBinding, matchesBinding } from "./occurrence.js";
 import { matchesCalendarPatch } from "./reconcile.js";
 import {
   ConnectorError,
@@ -592,7 +593,7 @@ const calendar = [
   op(
     "calendar.patch", "write", "calendar.write",
     z.object({ calendarId: id, eventId: id, etag: z.string().max(512).regex(/^"[^"\s,]+"$/),
-      patch: calendarPatch }).strict(),
+      patch: calendarPatch, eventBinding: calendarEventBinding.optional() }).strict(),
     ["calendarId"],
   ),
   op(
@@ -1288,12 +1289,17 @@ export class GoogleProvider implements Provider {
         };
         headers["If-Match"] = a.etag;
         break;
-      case "calendar.patch":
+      case "calendar.patch": {
         url = cal + "/calendars/" + e(a.calendarId) + "/events/" + e(a.eventId);
+        const before = await json(this.http, url, "GET", token, undefined, ctx.signal);
+        if (!matchesBinding(before, a.eventId, a.eventBinding) || before.status === "cancelled")
+          throw new ConnectorError("calendar_event_binding_changed");
+        if (before.etag !== a.etag) throw new ConnectorError("provider_http_412");
         method = "PATCH";
         headers["If-Match"] = a.etag;
         body = { ...a.patch, extendedProperties: { private: { spidermanAction: ctx.actionId } } };
         break;
+      }
       case "calendar.delete":
         url = cal + "/calendars/" + e(a.calendarId) + "/events/" + e(a.eventId);
         method = "DELETE";
