@@ -10,6 +10,20 @@ const required = (value: unknown): string => {
     throw new ConnectorError("sync_cursor_missing");
   return value;
 };
+function selectedCalendarEvent(resource: string) {
+  let ids: unknown;
+  try {
+    ids = JSON.parse(resource);
+  } catch {
+    throw new ConnectorError("calendar_event_reference_invalid");
+  }
+  if (!Array.isArray(ids) || ids.length !== 2 ||
+      ids.some((id) => typeof id !== "string" || !id.trim() || id.length > 300) ||
+      JSON.stringify(ids) !== resource)
+    throw new ConnectorError("calendar_event_reference_invalid");
+  return { calendarId: ids[0] as string, eventId: ids[1] as string };
+}
+
 export function googleSyncSources(): SyncSource[] {
   return [
     {
@@ -108,6 +122,25 @@ export function googleSyncSources(): SyncSource[] {
             }
           : { syncToken: required(data.nextSyncToken) };
         return { cursor: next, events, more: !!data.nextPageToken };
+      },
+    },
+    {
+      name: "calendar.selected-event",
+      provider: "google-calendar",
+      request(resource) {
+        return { operation: "calendar.get", input: selectedCalendarEvent(resource) };
+      },
+      parse(raw, resource, cursor) {
+        const { calendarId, eventId } = selectedCalendarEvent(resource);
+        const event = object(raw);
+        if (event.id !== eventId) throw new ConnectorError("sync_response_invalid");
+        const etag = required(event.etag);
+        const events = cursor?.etag === etag ? [] : [{
+          sourceId: JSON.stringify(["calendar.selected-event", calendarId, eventId, etag]),
+          type: event.status === "cancelled" ? "calendar.event_cancelled" : "calendar.event_changed",
+          content: { calendarId, event },
+        }];
+        return { cursor: { etag }, events };
       },
     },
     {

@@ -95,8 +95,7 @@ export class SyncCoordinator {
           (s) =>
             s.connectionId === connection.id &&
             s.source === source.name &&
-            s.resource === input.resource &&
-            s.state !== "paused",
+            s.resource === input.resource,
         )
       )
         throw new ConnectorError("sync_already_configured");
@@ -133,6 +132,17 @@ export class SyncCoordinator {
     return this.engine.store.transaction(async (tx) => {
       const row = owned(await tx.get<SyncSchedule>("sync", id), owner);
       if (row.state === "active") return row;
+      const schedules = await tx.list<SyncSchedule>("sync", owner);
+      if (schedules.some((other) => other.id !== id && other.connectionId === row.connectionId
+          && other.source === row.source && other.resource === row.resource && other.state === "active"))
+        throw new ConnectorError("sync_already_configured");
+      // After a blocked read, retry its last committed cursor with a fresh command.
+      // A paused, in-flight read must retain its command identity.
+      if (row.state === "blocked") {
+        row.generation++;
+        row.bootstrapPages = 0;
+        delete row.actionId;
+      }
       row.state = "active";
       row.failures = 0;
       row.nextRunAt = this.engine.now();

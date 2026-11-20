@@ -161,3 +161,48 @@ test("calendar bootstrap does not mirror personal events; changes preserve cance
   assert.equal(next.events[0].type, "calendar.event_cancelled");
   assert.equal(next.cursor.syncToken, "new");
 });
+
+test("pausing retains the single source identity and resuming a blocked read creates a new command", async () => {
+  const f = fixture();
+  try {
+    const c = await f.engine.connect("alice", "source", {});
+    const input = { connectionId: c.id, source: "source.changes", resource: "inbox" };
+    const schedule = await f.sync.create("alice", input);
+    await f.sync.pause("alice", schedule.id);
+    await assert.rejects(f.sync.create("alice", input), /sync_already_configured/);
+    await f.sync.resume("alice", schedule.id);
+    await f.sync.tick();
+    const [prior] = await f.engine.actions("alice");
+    await f.store.transaction(async tx => {
+      const row = await tx.get("sync", schedule.id);
+      row.state = "blocked";
+      row.error = "provider_rate_limited";
+      row.bootstrapPages = 9;
+      await tx.put("sync", row.id, row.owner, row);
+    });
+    const resumed = await f.sync.resume("alice", schedule.id);
+    assert.equal(resumed.generation, 1);
+    assert.equal(resumed.actionId, undefined);
+    assert.equal(resumed.bootstrapPages, 0);
+    await f.sync.tick();
+    const actions = await f.engine.actions("alice");
+    assert.equal(actions.length, 2);
+    assert.ok(actions.some(action => action.id !== prior.id));
+  } finally {
+    await f.store.close();
+  }
+});
+
+test("an opted-in single event reads only the selected calendar and event across restarts", () => {
+  const source = googleSyncSources().find(s => s.name === "calendar.selected-event");
+  const selected = JSON.stringify(["calendar-A", "event-A"]);
+  assert.deepEqual(source.request(selected), {operation:"calendar.get",input:{calendarId:"calendar-A",eventId:"event-A"}});
+  assert.throws(() => source.request('["calendar-A", "event-A"]'), /calendar_event_reference_invalid/);
+  assert.throws(() => source.parse({id:"event-B",etag:"v1"}, selected), /sync_response_invalid/);
+  const first = source.parse({id:"event-A",etag:"v1"}, selected);
+  assert.equal(first.events.length, 1);
+  assert.deepEqual(source.parse({id:"event-A",etag:"v1"}, selected, first.cursor).events, []);
+  const removed = source.parse({id:"event-A",etag:"v2",status:"cancelled"}, selected, first.cursor);
+  assert.equal(removed.events[0].type, "calendar.event_cancelled");
+  assert.notEqual(first.events[0].sourceId, removed.events[0].sourceId);
+});
