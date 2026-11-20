@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 const temp = mkdtempSync(join(tmpdir(), "spiderman-boundary-"));
@@ -12,6 +12,14 @@ try {
     "vault",
     "provider-whatsapp",
   ];
+  const packages = JSON.parse(
+    readFileSync("artifacts/packages/manifest.json", "utf8"),
+  ).packages;
+  const archives = modules.map((name) => {
+    const entry = packages.find((item) => item.name === "@splitin/spiderman-" + name);
+    if (!entry) throw Error("Missing package from archive manifest: " + name);
+    return resolve("artifacts/packages", entry.file);
+  });
   execFileSync(
     "npm",
     [
@@ -19,11 +27,7 @@ try {
       "--ignore-scripts",
       "--no-audit",
       "--no-fund",
-      ...modules.map((name) =>
-        resolve(
-          "artifacts/packages/splitin-spiderman-" + name + "-0.1.0-alpha.2.tgz",
-        ),
-      ),
+      ...archives,
     ],
     { cwd: temp, stdio: "pipe", timeout: 120000 },
   );
