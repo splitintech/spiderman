@@ -1,4 +1,28 @@
 import type { ReconciliationStrategy } from "@splitin/spiderman-core";
+type CalendarTime = {date?: string; dateTime?: string; timeZone?: string};
+type CalendarChange = {summary?: string; start?: CalendarTime; end?: CalendarTime};
+type CalendarRecord = CalendarChange & {
+  id?: string; etag?: string; status?: string; extendedProperties?: {private?: {spidermanAction?: string}};
+};
+
+export function matchesCalendarPatch(raw: unknown, actionId: string, input: Record<string, unknown>) {
+  const data = raw as CalendarRecord | null;
+  const patch = input.patch as CalendarChange | undefined;
+  if (!data || !patch || data.id !== input.eventId || data.status === "cancelled"
+      || typeof data.etag !== "string" || !data.etag || data.etag === input.etag
+      || data.extendedProperties?.private?.spidermanAction !== actionId) return false;
+  if (patch.summary !== undefined && data.summary !== patch.summary) return false;
+  const matchesTime = (expected?: CalendarTime, actual?: CalendarTime) => {
+    if (!expected) return true;
+    if (!actual) return false;
+    if (expected.date !== undefined) return actual.date === expected.date && !actual.dateTime;
+    return !!expected.dateTime && !!actual.dateTime && !actual.date
+      && Date.parse(expected.dateTime) === Date.parse(actual.dateTime)
+      && (!expected.timeZone || actual.timeZone === expected.timeZone);
+  };
+  return matchesTime(patch.start, data.start) && matchesTime(patch.end, data.end);
+}
+
 export function googleReconciliationStrategies(): ReconciliationStrategy[] {
   return [
     {
@@ -19,7 +43,7 @@ export function googleReconciliationStrategies(): ReconciliationStrategy[] {
     },
     {
       provider: "google-calendar",
-      operations: ["calendar.create", "calendar.update"],
+      operations: ["calendar.create", "calendar.update", "calendar.patch"],
       request(action, input) {
         return {
           operation: "calendar.get",
@@ -30,6 +54,10 @@ export function googleReconciliationStrategies(): ReconciliationStrategy[] {
         };
       },
       resolve(raw, action, input) {
+        if (action.operation === "calendar.patch") {
+          if (matchesCalendarPatch(raw, action.id, input)) return { providerId: String(input.eventId), data: raw };
+          return;
+        }
         const data = raw as {
           id?: string;
           extendedProperties?: { private?: { spidermanAction?: string } };

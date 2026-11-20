@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { matchesCalendarPatch } from "./reconcile.js";
 import {
   ConnectorError,
   type Operation,
@@ -535,6 +536,12 @@ const event = z
         message: "recurrence_time_zones_required",
       });
   });
+const calendarPatch = z.object({
+  summary: s.optional(), start: eventTime.optional(), end: eventTime.optional(),
+}).strict().refine((patch) => {
+  if (!patch.start && !patch.end) return patch.summary !== undefined;
+  return event.safeParse({ summary: patch.summary ?? "Calendar event", start: patch.start, end: patch.end }).success;
+}, "calendar_patch_requires_summary_or_valid_time_range");
 const calendar = [
   {
     ...op(
@@ -580,6 +587,12 @@ const calendar = [
     "write",
     "calendar.write",
     z.object({ calendarId: id, eventId: id, etag: s, event }).strict(),
+    ["calendarId"],
+  ),
+  op(
+    "calendar.patch", "write", "calendar.write",
+    z.object({ calendarId: id, eventId: id, etag: z.string().max(512).regex(/^"[^"\s,]+"$/),
+      patch: calendarPatch }).strict(),
     ["calendarId"],
   ),
   op(
@@ -1275,6 +1288,12 @@ export class GoogleProvider implements Provider {
         };
         headers["If-Match"] = a.etag;
         break;
+      case "calendar.patch":
+        url = cal + "/calendars/" + e(a.calendarId) + "/events/" + e(a.eventId);
+        method = "PATCH";
+        headers["If-Match"] = a.etag;
+        body = { ...a.patch, extendedProperties: { private: { spidermanAction: ctx.actionId } } };
+        break;
       case "calendar.delete":
         url = cal + "/calendars/" + e(a.calendarId) + "/events/" + e(a.eventId);
         method = "DELETE";
@@ -1321,6 +1340,9 @@ export class GoogleProvider implements Provider {
       (!data.id || typeof data.id !== "string")
     )
       throw new ConnectorError("provider_receipt_missing", true);
+    if (operation === "calendar.patch" && !matchesCalendarPatch(data, ctx.actionId, a)) {
+      throw new ConnectorError("calendar_patch_receipt_unverified", true);
+    }
     if (operation === "sheets.create" && typeof data.spreadsheetId !== "string")
       throw new ConnectorError("provider_receipt_missing", true);
     if (operation === "mail.watch" && (!data.historyId || !data.expiration))

@@ -361,3 +361,33 @@ test("Gmail permits a reviewed sender alias only after current account verificat
   await p.execute("mail.send",{...message,senderAlias:"team@example.test"},ctx);
   assert.equal(posted,1);
 });
+
+test("Calendar patches only reviewed fields and verifies retained action, changed ETag and exact effect", async () => {
+  const { googleReconciliationStrategies } = await import("@splitin/spiderman-provider-google");
+  const capture = [];
+  const ctx = context({accessToken:"fixture"});
+  const input = { calendarId:"cal", eventId:"chosen", etag:'"v1"', patch:{
+    summary:"Reviewed time", start:{dateTime:"2026-11-20T09:00:00-05:00"}, end:{dateTime:"2026-11-20T10:00:00-05:00"},
+  }};
+  const echoed = {id:"chosen",etag:'"v2"',summary:"Reviewed time",start:{dateTime:"2026-11-20T14:00:00Z"},
+    end:{dateTime:"2026-11-20T15:00:00Z"},extendedProperties:{private:{spidermanAction:ctx.actionId}},
+    attendees:[{email:"fixture@example.test"}]};
+  const provider = new GoogleProvider("google-calendar", async (url, init) => {
+    capture.push({url, init}); return Response.json(echoed);
+  });
+  assert.equal((await provider.execute("calendar.patch",input,ctx)).providerId,"chosen");
+  const {init} = capture[0];
+  assert.equal(init.method,"PATCH"); assert.equal(init.headers["If-Match"],'"v1"');
+  assert.deepEqual(Object.keys(JSON.parse(init.body)).sort(),["end","extendedProperties","start","summary"]);
+  const operation = provider.manifest.operations.find(op=>op.name==="calendar.patch");
+  for(const patch of [{attendees:[]},{start:input.patch.start},{}]) assert.equal(operation.input.safeParse({...input,patch}).success,false);
+  assert.equal(operation.input.safeParse({...input,etag:"*"}).success,false);
+  const strategy = googleReconciliationStrategies().find(s=>s.operations.includes("calendar.patch"));
+  const action = {id:ctx.actionId,operation:"calendar.patch"};
+  assert.deepEqual(strategy.request(action,input),{operation:"calendar.get",input:{calendarId:"cal",eventId:"chosen"}});
+  assert.equal(strategy.resolve(echoed,action,input).providerId,"chosen");
+  for(const change of [{id:"other"},{summary:"Changed again"},{etag:'"v1"'},{extendedProperties:{}},{status:"cancelled"}])
+    assert.equal(strategy.resolve({...echoed,...change},action,input),undefined);
+  const incomplete = new GoogleProvider("google-calendar",async()=>Response.json({id:"chosen"}));
+  await assert.rejects(incomplete.execute("calendar.patch",input,ctx),e=>e.code==="calendar_patch_receipt_unverified" && e.uncertain);
+});
