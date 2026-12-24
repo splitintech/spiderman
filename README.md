@@ -1,5 +1,28 @@
 # Spiderman
 
+**Connect an account to a workflow while keeping the owner in control of each action.**
+
+![Spiderman CLI help with connection, action, approval and worker commands](docs/screenshots/overview.png)
+
+*The local CLI returned this command list without initializing a profile or contacting a provider.*
+
+[Local service](#local-service) · [Use as a library](#embedding) · [Commands and receipts](#commands-and-receipts) · [Adapter status](docs/adapters.md)
+
+## Try a workflow with synthetic data
+
+Use the same engine when a person prepares a draft in a product and when an assistant proposes a follow-up through MCP. The account owner, proposed input and action history matter in both cases.
+
+1. Build the workspace with `npm ci` and `npm run build`. Run `node packages/cli/dist/index.js --help` to see the commands without connecting an account.
+2. Run the [development checks](#develop) to exercise the included examples. Review the specific adapter’s capabilities before choosing a provider for a real integration.
+3. In a disposable profile, inspect connections and actions separately. Compare a read or draft with an operation that requires approval. Check the destination and exact input before making a decision.
+4. After a worker handles an approved action, retrieve its receipt. If the outcome is uncertain, inspect the event history and provider state before trying again.
+
+### Choose the right interface
+
+Use the CLI for one-off diagnosis, the HTTP service for multiple clients and the [embedded engine](#embedding) when a host application already manages authenticated users. The [setup guide](docs/setup.md) explains the runtime requirements.
+
+### Release scope
+
 Personal account connectors for agents, with durable actions and human approval.
 
 **Development preview: `0.1.0-alpha.1`.** Automated tests cover local execution and simulated provider responses. Real accounts, physical devices, hosted capacity and provider approvals are unqualified. Do not treat a listed adapter as a production-ready connection. See [adapter status](docs/adapters.md).
