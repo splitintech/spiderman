@@ -68,6 +68,12 @@ GitHub listed no published release for this repository at the time of review. Th
 
 The [public engineering page](https://www.splitin.net/engineering/open-internal-tools/spiderman) returned HTTP 200 with Vercel’s `react-request-ssr` response header and a heading in the original HTML. This checks the product page. The workflow results above describe the executable itself.
 
+## Implemented on an open development branch
+
+[Draft PR #1](https://github.com/splitintech/spiderman/pull/1) at [4c61c53ae0](https://github.com/splitintech/spiderman/commit/4c61c53ae0aee9682312d81b2ad1aa795b28a6bf) changes the CLI and package manifests and adds dedicated subscription, sync, reconciliation and voice workflow code. Its adapter matrix describes durable Gmail watch renewal, richer MIME operations and owner-scoped voice artifact delivery. Its release checklist includes independent package installs. GitHub reported successful integration, browser and container checks on that branch.
+
+These changes had not merged at the audit cutoff. A clean install test using locally packed artifacts does not publish a version to npm or PyPI. Branch documentation still lists live account, device, callback and voice acceptance work. [Branch adapter matrix](https://github.com/splitintech/spiderman/blob/4c61c53ae0aee9682312d81b2ad1aa795b28a6bf/docs/adapters.md) · [Branch release requirements](https://github.com/splitintech/spiderman/blob/4c61c53ae0aee9682312d81b2ad1aa795b28a6bf/docs/releases.md).
+
 ## Acceptance still open
 
 Resolve the default-branch CI failure, qualify one provider with an authorised account across enrolment, read, reviewed write, disconnect and recovery, then repeat for each advertised adapter before promoting it.
