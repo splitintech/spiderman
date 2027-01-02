@@ -155,16 +155,18 @@ test("Graph pagination refuses credential exfiltration through an arbitrary next
   );
   assert.equal(calls, 0);
 });
-test("Graph 202 is recorded as submission, not recipient delivery", async () => {
+test("Graph accepted response without draft identity is uncertain", async () => {
   const p = new OutlookProvider(
     async () => new Response(null, { status: 202 }),
   );
-  const result = await p.execute(
-    "mail.send",
-    { recipients: ["bob@example.test"], subject: "Fixture", body: "Fixture" },
-    context({ accessToken: "fixture" }),
+  await assert.rejects(
+    p.execute(
+      "mail.send",
+      { recipients: ["bob@example.test"], subject: "Fixture", body: "Fixture" },
+      context({ accessToken: "fixture" }),
+    ),
+    (error) => error.code === "graph_draft_receipt_missing" && error.uncertain,
   );
-  assert.deepEqual(result.data, { accepted: true, delivery: "unverified" });
 });
 test("transport loss during a mutation is uncertain, not successful or safely retryable", async () => {
   const p = new GoogleProvider("google-calendar", async () => {
@@ -320,4 +322,103 @@ test("rotating OAuth refresh token is saved before executing provider work", asy
     },
   );
   assert.deepEqual(order, ["save", "execute"]);
+});
+
+test("WhatsApp Business media and replies carry the reviewed recipient and uploaded media ID", async () => {
+  const sent = [];
+  const provider = new WhatsAppBusinessProvider("v27.0", async (_url, init) => {
+    sent.push(JSON.parse(init.body));
+    return Response.json({ messages: [{ id: "accepted-fixture" }] });
+  });
+  const ctx = context({ accessToken: "fixture", phoneNumberId: "12345" });
+  const recipient = "+12125550123";
+  const receipt = await provider.execute("message.media", { recipient, mediaType: "document", mediaId: "456",
+    filename: "schedule.pdf", caption: "Schedule", replyTo: "original" }, ctx);
+  assert.equal(receipt.data.delivery, "submitted");
+  assert.deepEqual(sent[0], { messaging_product: "whatsapp", to: recipient, type: "document",
+    document: { id: "456", filename: "schedule.pdf", caption: "Schedule" }, context: { message_id: "original" } });
+  await assert.rejects(provider.execute("message.media", {recipient, mediaType:"audio", mediaId:"456", caption:"invalid"}, ctx));
+  await assert.rejects(provider.execute("message.media", {recipient, mediaType:"image", mediaId:"https://example.invalid"}, ctx));
+  assert.equal(sent.length, 1);
+});
+
+test("Gmail permits a reviewed sender alias only after current account verification", async () => {
+  let posted = 0;
+  const p = new GoogleProvider("gmail", async (url, init) => {
+    if (String(url).includes("/settings/sendAs")) return Response.json({sendAs:[
+      {sendAsEmail:"team@example.test",verificationStatus:"accepted"},
+      {sendAsEmail:"pending@example.test",verificationStatus:"pending"}]});
+    posted++;
+    const raw = Buffer.from(JSON.parse(init.body).raw, "base64url").toString();
+    assert.match(raw, /^From: team@example.test\r?$/m);
+    return Response.json({id:"fixture-id"});
+  });
+  const ctx = context({accessToken:"fixture"});
+  const message = {recipients:["bob@example.test"],subject:"Visit",text:"Confirmed"};
+  assert.deepEqual((await p.execute("mail.senderAliases", {}, ctx)).data.aliases, ["team@example.test"]);
+  await assert.rejects(p.execute("mail.send",{...message,senderAlias:"pending@example.test"},ctx),/sender_alias_unverified/);
+  assert.equal(posted,0);
+  await p.execute("mail.send",{...message,senderAlias:"team@example.test"},ctx);
+  assert.equal(posted,1);
+});
+
+test("Calendar patches only reviewed fields and verifies retained action, changed ETag and exact effect", async () => {
+  const { googleReconciliationStrategies } = await import("@splitin/spiderman-provider-google");
+  const capture = [];
+  const ctx = context({accessToken:"fixture"});
+  const input = { calendarId:"cal", eventId:"chosen", etag:'"v1"', patch:{
+    summary:"Reviewed time", start:{dateTime:"2026-11-20T09:00:00-05:00"}, end:{dateTime:"2026-11-20T10:00:00-05:00"},
+  }};
+  const echoed = {id:"chosen",etag:'"v2"',summary:"Reviewed time",start:{dateTime:"2026-11-20T14:00:00Z"},
+    end:{dateTime:"2026-11-20T15:00:00Z"},extendedProperties:{private:{spidermanAction:ctx.actionId}},
+    attendees:[{email:"fixture@example.test"}]};
+  const provider = new GoogleProvider("google-calendar", async (url, init) => {
+    capture.push({url, init}); return Response.json(init.method === "GET" ? {id:"chosen", etag:input.etag} : echoed);
+  });
+  assert.equal((await provider.execute("calendar.patch",input,ctx)).providerId,"chosen");
+  const {init} = capture.at(-1);
+  assert.equal(init.method,"PATCH"); assert.equal(init.headers["If-Match"],'"v1"');
+  assert.deepEqual(Object.keys(JSON.parse(init.body)).sort(),["end","extendedProperties","start","summary"]);
+  const operation = provider.manifest.operations.find(op=>op.name==="calendar.patch");
+  for(const patch of [{attendees:[]},{start:input.patch.start},{}]) assert.equal(operation.input.safeParse({...input,patch}).success,false);
+  assert.equal(operation.input.safeParse({...input,etag:"*"}).success,false);
+  const strategy = googleReconciliationStrategies().find(s=>s.operations.includes("calendar.patch"));
+  const action = {id:ctx.actionId,operation:"calendar.patch"};
+  assert.deepEqual(strategy.request(action,input),{operation:"calendar.get",input:{calendarId:"cal",eventId:"chosen"}});
+  assert.equal(strategy.resolve(echoed,action,input).providerId,"chosen");
+  for(const change of [{id:"other"},{summary:"Changed again"},{etag:'"v1"'},{extendedProperties:{}},{status:"cancelled"}])
+    assert.equal(strategy.resolve({...echoed,...change},action,input),undefined);
+  const incomplete = new GoogleProvider("google-calendar",async(_url,init)=>Response.json(init.method === "GET" ? {id:"chosen",etag:input.etag} : {id:"chosen"}));
+  await assert.rejects(incomplete.execute("calendar.patch",input,ctx),e=>e.code==="calendar_patch_receipt_unverified" && e.uncertain);
+});
+
+test("a reviewed Google tour moves only the pinned occurrence, including across DST", async () => {
+  const ctx = context({accessToken:"fixture"});
+  const binding = {eventId:"instance", recurringEventId:"series", originalStartTime:"2027-11-07T05:30:00Z"};
+  const chosen = {id:"instance", recurringEventId:"series", originalStartTime:{dateTime:"2027-11-07T01:30:00-04:00",timeZone:"America/New_York"},etag:'"before"'};
+  const input = {calendarId:"cal",eventId:"instance",etag:chosen.etag,eventBinding:binding,patch:{
+    start:{dateTime:"2027-11-08T15:00:00Z"},end:{dateTime:"2027-11-08T16:00:00Z"}}};
+  const events = new Map([["instance",chosen],["series",{id:"series",recurrence:["RRULE:FREQ=WEEKLY"]}],["neighbor",{...chosen,id:"neighbor"}]]);
+  const mutations=[];
+  const provider=new GoogleProvider("google-calendar",async(url,init)=>{
+    const id=new URL(url).pathname.split("/").pop(), before=events.get(id);
+    if (init.method==="GET") return Response.json(before);
+    mutations.push(id);
+    const after={...before,...JSON.parse(init.body),etag:'"after"'};
+    events.set(id,after);
+    return Response.json(after);
+  });
+  await provider.execute("calendar.patch",input,ctx);
+  assert.deepEqual(mutations,["instance"]);
+  assert.deepEqual(events.get("series"),{id:"series",recurrence:["RRULE:FREQ=WEEKLY"]});
+  assert.deepEqual(events.get("neighbor"),{...chosen,id:"neighbor"});
+  for (const other of [{...chosen,recurringEventId:"replacement"}, {...chosen,originalStartTime:{dateTime:"2027-11-07T01:30:00-05:00"}},
+    {...chosen,originalStartTime:{dateTime:"2027-11-07T01:30:00",timeZone:"America/New_York"}}, {...chosen,recurrence:["RRULE:FREQ=WEEKLY"]}]) {
+    events.set("instance",other);
+    await assert.rejects(provider.execute("calendar.patch",input,ctx), e=>e.code==="calendar_event_binding_changed");
+  }
+  events.set("instance",chosen);
+  const {eventBinding:unused,...unbound}=input;
+  await assert.rejects(provider.execute("calendar.patch",unbound,ctx),e=>e.code==="calendar_event_binding_changed");
+  assert.equal(mutations.length,1);
 });
