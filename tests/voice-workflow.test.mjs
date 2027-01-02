@@ -5,7 +5,7 @@ import { SqliteStore } from "@splitin/spiderman-store-sqlite";
 import { EncryptedVault } from "@splitin/spiderman-vault";
 import { OzzyProvider, IMessageProvider } from "@splitin/spiderman-providers";
 import { createApp } from "@splitin/spiderman-server";
-function setup() {
+function setup(voiceOrigins = ["https://voice.example.test"]) {
   let now = 1000,
     posts = [];
   const store = new SqliteStore(":memory:"),
@@ -49,7 +49,7 @@ function setup() {
       });
     throw Error("unexpected_url");
   };
-  engine.register(new OzzyProvider(["https://voice.example.test"], http));
+  engine.register(new OzzyProvider(voiceOrigins, http));
   return {
     store,
     engine,
@@ -246,4 +246,67 @@ test("voice workflow idempotency survives retries and rejects changed reference 
   } finally {
     await f.store.close();
   }
+});
+
+test("an inbound message enrolls only its owner's selected chat, including after restart and revocation", async () => {
+  const f = setup(["https://voice.example.test", "https://bob-voice.example.test"]);
+  try {
+    const relay = "https://relay.example.test";
+    f.engine.register(new IMessageProvider([relay], async () =>
+      Response.json({data:{os_version:"macOS",server_version:"fixture"}})));
+    const chat = "iMessage;-;selected", other = "iMessage;-;other";
+    const connectVoice = owner => f.engine.connect(owner,"ozzy",{endpoint:owner === "bob" ? "https://bob-voice.example.test" : "https://voice.example.test",apiKey:"synthetic-"+owner});
+    const ozzy = await connectVoice("alice"), bob = await connectVoice("bob");
+    const channel = await f.engine.connect("alice","imessage",{endpoint:relay,password:"fixture"},[chat]);
+    const inbound = await f.engine.ingest("alice",channel.id,"message-guid","message.received",{chatGuid:chat,isFromMe:false});
+    const outsider = await f.engine.ingest("alice",channel.id,"other-guid","message.received",{chatGuid:other,isFromMe:false});
+    const delivery = await f.engine.ingest("alice",channel.id,"ack-guid","message.delivery",{chatGuid:chat});
+    const input = {
+      connectionId:ozzy.id, idempotencyKey:"channel-enrollment",
+      reference:{name:"Fixture",audioBase64:"YQ==",mimeType:"audio/wav",authorized:true,start:0,end:10},
+      sourceEventId:inbound.id, script:"A synthetic fixture",
+    };
+    await assert.rejects(f.voice.create("bob",{...input,connectionId:bob.id}),/not_found/);
+    await assert.rejects(f.voice.create("alice",{...input,sourceEventId:outsider.id}),/voice_channel_unbound/);
+    await assert.rejects(f.voice.create("alice",{...input,sourceEventId:delivery.id}),/voice_source_message_required/);
+    await assert.rejects(f.voice.create("alice",{...input,origin:{connectionId:channel.id,recipient:other}}),/voice_origin_conflict/);
+    const app = createApp(f.engine,{voice:f.voice,authenticate:async () => "alice"});
+    const response = await app.request("/v1/voice",{
+      method:"POST",headers:{Authorization:"Bearer fixture","Content-Type":"application/json"},body:JSON.stringify(input)});
+    assert.equal(response.status,201);
+    const row = await response.json();
+    assert.deepEqual(row.origin,{connectionId:channel.id,recipient:chat});
+    assert.equal(row.sourceEventId,inbound.id);
+    assert.equal((await new VoiceCoordinator(f.engine).create("alice",input)).id,row.id);
+    await f.engine.disconnect("alice",channel.id);
+    await new VoiceCoordinator(f.engine).tick();
+    const disabled = await f.voice.get("alice",row.id);
+    assert.equal(disabled.state,"failed"); assert.equal(disabled.error,"voice_channel_changed");
+    assert.deepEqual(f.posts,[]);
+  } finally {
+    await f.store.close();
+  }
+});
+
+test("worker resumes a matched original voice receipt without submitting enrollment again", async () => {
+  const f=setup();
+  try {
+    const connection = await f.engine.connect("alice","ozzy",{endpoint:"https://voice.example.test",apiKey:"fixture"});
+    const row = await f.voice.create("alice",{connectionId:connection.id,idempotencyKey:"matched-original",
+      reference:{name:"Fixture",audioBase64:"YQ==",mimeType:"audio/wav",authorized:true,start:0,end:10}});
+    const action=await f.engine.action("alice",row.actionId);
+    await f.engine.approve("alice",action.id,action.inputDigest);
+    await f.engine.runOnce();
+    assert.equal((await f.engine.action("alice",action.id)).state,"succeeded");
+    // Recreate durable interleaving: a worker paused on an uncertain receipt, then reconciliation matched it.
+    await f.store.transaction(async tx=>{
+      await tx.put("voice",row.id,"alice",{...row,state:"unknown_outcome",suspendedStage:"enrolling"});
+    });
+    await new VoiceCoordinator(f.engine).tick();
+    const recovered=await f.voice.get("alice",row.id);
+    assert.equal(recovered.state,"auditioning");assert.equal(recovered.suspendedStage,undefined);
+    assert.notEqual(recovered.actionId,action.id);assert.deepEqual(f.posts,["enroll"]);
+    await new VoiceCoordinator(f.engine).tick();
+    assert.equal((await f.engine.actions("alice")).filter(a=>a.operation==="voice.enroll").length,1);
+  } finally { await f.store.close(); }
 });

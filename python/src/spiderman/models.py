@@ -98,6 +98,9 @@ class _VoiceWorkflowOptional(TypedDict, total=False):
     deliveryState: Literal["attachment", "authenticated_link", "manual"]
     deliveryError: str
     scriptRef: str
+    sourceEventId: str
+    originRevision: int
+    suspendedStage: Literal["enrolling", "auditioning", "reviewing", "activating", "generating", "fetching", "delivering"]
     origin: dict[str, Any]
     error: str
     leaseToken: str
@@ -261,6 +264,7 @@ class SyncInput(_SyncInputOptional):
 
 class _VoiceInputOptional(TypedDict, total=False):
     script: str
+    sourceEventId: str
     origin: dict[str, Any]
 
 class VoiceInput(_VoiceInputOptional):

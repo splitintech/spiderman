@@ -5,6 +5,7 @@ import type { Provider, ProviderContext } from "@splitin/spiderman-core";
 import {
   json,
   binary,
+  stagedMediaBytes,
   required,
   localEndpoint,
   type Http,
@@ -125,7 +126,12 @@ export class OzzyProvider implements Provider {
           contentType: data.contentType,
           filename:
             a.artifactId +
-            (data.contentType === "audio/mpeg" ? ".mp3" : ".wav"),
+            ({
+              "audio/mpeg": ".mp3",
+              "audio/mp4": ".m4a",
+              "audio/ogg": ".ogg",
+              "audio/webm": ".webm",
+            }[data.contentType] ?? ".wav"),
         },
       };
     }
@@ -146,7 +152,7 @@ export class OzzyProvider implements Provider {
         form.append("end", String(a.end));
         form.append(
           "file",
-          new Blob([Buffer.from(a.audioBase64, "base64")], {
+          new Blob([new Uint8Array(stagedMediaBytes(a.audioBase64))], {
             type: a.mimeType,
           }),
           "reference",

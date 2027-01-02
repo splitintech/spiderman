@@ -3560,6 +3560,26 @@
           "scriptRef": {
             "type": "string"
           },
+          "sourceEventId": {
+            "type": "string"
+          },
+          "originRevision": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          },
+          "suspendedStage": {
+            "type": "string",
+            "enum": [
+              "enrolling",
+              "auditioning",
+              "reviewing",
+              "activating",
+              "generating",
+              "fetching",
+              "delivering"
+            ]
+          },
           "origin": {
             "type": "object",
             "properties": {
@@ -4503,6 +4523,10 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 2000
+          },
+          "sourceEventId": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
           },
           "origin": {
             "type": "object",

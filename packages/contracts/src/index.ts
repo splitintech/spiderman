@@ -196,6 +196,19 @@ export const voiceWorkflowSchema = z
       .optional(),
     deliveryError: z.string().optional(),
     scriptRef: z.string().optional(),
+    sourceEventId: z.string().optional(),
+    originRevision: z.number().int().positive().optional(),
+    suspendedStage: z
+      .enum([
+        "enrolling",
+        "auditioning",
+        "reviewing",
+        "activating",
+        "generating",
+        "fetching",
+        "delivering",
+      ])
+      .optional(),
     origin: z
       .object({
         connectionId: z.string().uuid(),
@@ -381,6 +394,10 @@ export const voiceInputSchema = z
     idempotencyKey: z.string().min(8).max(128),
     reference: z.record(z.string(), z.json()),
     script: z.string().min(1).max(2000).optional(),
+    sourceEventId: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .optional(),
     origin: z
       .object({
         connectionId: z.string().uuid(),

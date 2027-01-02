@@ -157,9 +157,10 @@ class GeneratedAPI:
     def voices(self):
         return self.request("/v1/voice", "GET", None)
 
-    def enroll_voice(self, connection_id, idempotency_key, reference, script=None, origin=None):
+    def enroll_voice(self, connection_id, idempotency_key, reference, script=None, source_event_id=None, origin=None):
         body = {"connectionId": connection_id, "idempotencyKey": idempotency_key, "reference": reference}
         if script is not None: body["script"] = script
+        if source_event_id is not None: body["sourceEventId"] = source_event_id
         if origin is not None: body["origin"] = origin
         return self.request("/v1/voice", "POST", body)
 

@@ -3,6 +3,7 @@ import {
   ConnectorError,
   voiceInputSchema,
   type ActionReceipt,
+  type EventEnvelope,
 } from "@splitin/spiderman-contracts";
 import { owned, digest, type Engine } from "./index.js";
 export type { VoiceWorkflow } from "@splitin/spiderman-contracts";
@@ -40,6 +41,64 @@ export class VoiceCoordinator {
       owned(await tx.get<VoiceWorkflow>("voice", id), owner),
     );
   }
+  private async replyOrigin(owner: string, eventId: string) {
+    const event = await this.engine.store.transaction(async (tx) =>
+      owned(await tx.get<EventEnvelope>("event", eventId), owner),
+    );
+    if (event.type !== "message.received")
+      throw new ConnectorError("voice_source_message_required");
+    const connection = await this.engine.connection(owner, event.connectionId);
+    if (connection.status !== "ready" || connection.provider !== event.provider)
+      throw new ConnectorError("voice_source_unavailable");
+    const data = (await this.engine.eventContent(owner, eventId)) as Record<
+      string,
+      unknown
+    >;
+    let recipient: unknown;
+    let transport: "rcs" | "sms" | "mms" | undefined;
+    if (event.provider === "imessage" && data.isFromMe === false)
+      recipient = data.chatGuid;
+    if (event.provider === "rcs-business") recipient = data.senderPhoneNumber;
+    if (
+      event.provider === "whatsapp-business" &&
+      typeof data.from === "string"
+    ) {
+      recipient = data.from.startsWith("+") ? data.from : "+" + data.from;
+    }
+    if (
+      event.provider === "android-messages" &&
+      data.type === "m.room.message"
+    ) {
+      recipient = data.roomId;
+      const credentials = await this.engine.vault.get<{
+        rooms?: Record<
+          string,
+          { owner: string; transport: "rcs" | "sms" | "mms" }
+        >;
+      }>(owner, connection.credentialRef);
+      const binding =
+        typeof recipient === "string"
+          ? credentials.rooms?.[recipient]
+          : undefined;
+      if (!binding || binding.owner !== connection.accountId)
+        throw new ConnectorError("voice_channel_unbound");
+      transport = binding.transport;
+    }
+    if (
+      typeof recipient !== "string" ||
+      !recipient ||
+      !connection.resources.includes(recipient)
+    )
+      throw new ConnectorError("voice_channel_unbound");
+    return {
+      origin: {
+        connectionId: connection.id,
+        recipient,
+        ...(transport ? { transport } : {}),
+      },
+      revision: connection.revision,
+    };
+  }
   async create(
     owner: string,
     input: {
@@ -47,6 +106,7 @@ export class VoiceCoordinator {
       idempotencyKey: string;
       reference: Record<string, unknown>;
       script?: string;
+      sourceEventId?: string;
       origin?: {
         connectionId: string;
         recipient: string;
@@ -65,6 +125,8 @@ export class VoiceCoordinator {
         input.script.length > 2000)
     )
       throw new ConnectorError("voice_script_invalid");
+    if (input.sourceEventId && input.origin)
+      throw new ConnectorError("voice_origin_conflict");
     if (input.origin) {
       await this.engine.connection(owner, input.origin.connectionId);
       if (
@@ -95,6 +157,9 @@ export class VoiceCoordinator {
         throw new ConnectorError("idempotency_conflict");
       return existing;
     }
+    const channel = input.sourceEventId
+      ? await this.replyOrigin(owner, input.sourceEventId)
+      : undefined;
     const enrollment = await this.engine.submit(owner, {
       connectionId: connection.id,
       operation: "voice.enroll",
@@ -112,7 +177,13 @@ export class VoiceCoordinator {
       updatedAt: this.engine.now(),
       nextRunAt: this.engine.now(),
       poll: 0,
-      origin: input.origin,
+      origin: channel?.origin ?? input.origin,
+      ...(channel
+        ? {
+            sourceEventId: input.sourceEventId,
+            originRevision: channel.revision,
+          }
+        : {}),
     };
     if (input.script)
       row.scriptRef = await this.engine.vault.put(
@@ -192,10 +263,21 @@ export class VoiceCoordinator {
   async tick() {
     const row = await this.engine.store.transaction(async (tx) => {
       for (const r of await tx.list<VoiceWorkflow>("voice")) {
+        if (r.state === "unknown_outcome") {
+          if (!r.suspendedStage) continue;
+          const original = await tx.get<ActionReceipt>("action", r.actionId);
+          if (
+            original?.owner !== r.owner ||
+            original.state !== "succeeded" ||
+            !original.outputRef
+          )
+            continue;
+          r.state = r.suspendedStage;
+          delete r.suspendedStage;
+          delete r.error;
+        }
         if (
-          ["ready", "failed", "unknown_outcome", "cancelled"].includes(
-            r.state,
-          ) ||
+          ["ready", "failed", "cancelled"].includes(r.state) ||
           r.nextRunAt > this.engine.now() ||
           (r.leaseUntil ?? 0) > this.engine.now()
         )
@@ -211,12 +293,38 @@ export class VoiceCoordinator {
       const c = await this.engine.connection(row.owner, row.connectionId);
       if (c.status !== "ready")
         throw new ConnectorError("connection_not_ready");
+      if (row.originRevision !== undefined && row.origin) {
+        const channel = await this.engine.connection(
+          row.owner,
+          row.origin.connectionId,
+        );
+        if (
+          channel.status !== "ready" ||
+          channel.revision !== row.originRevision ||
+          !channel.resources.includes(row.origin.recipient)
+        ) {
+          const pending = await this.engine.action(row.owner, row.actionId);
+          if (
+            pending.state === "queued" ||
+            pending.state === "awaiting_approval"
+          )
+            await this.engine.cancel(row.owner, pending.id);
+          throw new ConnectorError("voice_channel_changed");
+        }
+      }
       const a = await this.engine.action(row.owner, row.actionId);
       if (["queued", "running", "awaiting_approval"].includes(a.state)) {
         row.nextRunAt = this.engine.now() + 1000;
         return this.finish(row);
       }
       if (a.state === "unknown_outcome") {
+        if (
+          row.state !== "ready" &&
+          row.state !== "failed" &&
+          row.state !== "cancelled" &&
+          row.state !== "unknown_outcome"
+        )
+          row.suspendedStage = row.state;
         row.state = "unknown_outcome";
         row.error = a.error;
         return this.finish(row);
