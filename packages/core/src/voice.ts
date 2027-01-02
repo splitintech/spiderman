@@ -60,7 +60,7 @@ export class VoiceCoordinator {
       recipient = data.chatGuid;
     if (event.provider === "rcs-business") recipient = data.senderPhoneNumber;
     if (
-      event.provider === "whatsapp-business" &&
+      ["whatsapp-business", "whatsapp-personal"].includes(event.provider) &&
       typeof data.from === "string"
     ) {
       recipient = data.from.startsWith("+") ? data.from : "+" + data.from;

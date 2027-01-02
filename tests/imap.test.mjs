@@ -2,7 +2,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ImapSmtpProvider } from "@splitin/spiderman-providers";
 import { ConnectorError } from "@splitin/spiderman-contracts";
-import { imapReconciliationStrategy, imapTokenBroker } from "@splitin/spiderman-provider-email";
+import {
+  imapReconciliationStrategy,
+  imapTokenBroker,
+} from "@splitin/spiderman-provider-email";
 const ctx = {
   connection: { accountId: "alice@example.test" },
   credentials: {},
@@ -233,12 +236,20 @@ test("SMTP acceptance and the optional exact Sent copy stay distinct", async () 
 
 test("IMAP renews an owner's expired OAuth grant through a fixed trusted broker before sending", async () => {
   const requests = [];
-  const broker = imapTokenBroker("https://credentials.example.test/v1/mail", "synthetic-broker-token-at-least-32-characters", async (url, init) => {
-    assert.equal(url, "https://credentials.example.test/v1/mail");
-    assert.equal(init.redirect, "error");
-    requests.push(JSON.parse(init.body));
-    return Response.json({ accountId: "alice@example.test", accessToken: "new-access", expiresAt: Date.now() + 120000 });
-  });
+  const broker = imapTokenBroker(
+    "https://credentials.example.test/v1/mail",
+    "synthetic-broker-token-at-least-32-characters",
+    async (url, init) => {
+      assert.equal(url, "https://credentials.example.test/v1/mail");
+      assert.equal(init.redirect, "error");
+      requests.push(JSON.parse(init.body));
+      return Response.json({
+        accountId: "alice@example.test",
+        accessToken: "new-access",
+        expiresAt: Date.now() + 120000,
+      });
+    },
+  );
   const p = new ImapSmtpProvider(["mail.example.test"], broker);
   const order = [];
   p.verify = async (c) => {
@@ -246,16 +257,49 @@ test("IMAP renews an owner's expired OAuth grant through a fixed trusted broker 
     assert.equal(c.accessToken, "new-access");
     return { accountId: "alice@example.test", scopes: ["mail"] };
   };
-  p.smtp = (c) => ({ close() {}, async sendMail() {
-    assert.equal(c.accessToken, "new-access");
-    order.push("submitted");
-    return { messageId: "fixture", accepted: ["bob@example.test"] };
-  } });
-  await p.execute("mail.send", { recipients: ["bob@example.test"], subject: "Fixture", text: "Reviewed message" }, {
-    ...ctx, connection: { owner: "alice", id: "fixture-connection", accountId: "alice@example.test" },
-    credentials: { authType: "oauth2", imapHost: "mail.example.test", smtpHost: "mail.example.test", accessToken: "expired", expiresAt: 1 },
-    updateCredentials: async (c) => { assert.equal(c.accessToken, "new-access"); order.push("durable"); },
+  p.smtp = (c) => ({
+    close() {},
+    async sendMail() {
+      assert.equal(c.accessToken, "new-access");
+      order.push("submitted");
+      return { messageId: "fixture", accepted: ["bob@example.test"] };
+    },
   });
-  assert.deepEqual(requests, [{ owner: "alice", connectionId: "fixture-connection", accountId: "alice@example.test", imapHost: "mail.example.test", smtpHost: "mail.example.test" }]);
+  await p.execute(
+    "mail.send",
+    {
+      recipients: ["bob@example.test"],
+      subject: "Fixture",
+      text: "Reviewed message",
+    },
+    {
+      ...ctx,
+      connection: {
+        owner: "alice",
+        id: "fixture-connection",
+        accountId: "alice@example.test",
+      },
+      credentials: {
+        authType: "oauth2",
+        imapHost: "mail.example.test",
+        smtpHost: "mail.example.test",
+        accessToken: "expired",
+        expiresAt: 1,
+      },
+      updateCredentials: async (c) => {
+        assert.equal(c.accessToken, "new-access");
+        order.push("durable");
+      },
+    },
+  );
+  assert.deepEqual(requests, [
+    {
+      owner: "alice",
+      connectionId: "fixture-connection",
+      accountId: "alice@example.test",
+      imapHost: "mail.example.test",
+      smtpHost: "mail.example.test",
+    },
+  ]);
   assert.deepEqual(order, ["provider-verified", "durable", "submitted"]);
 });

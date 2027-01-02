@@ -183,7 +183,12 @@ for (const databaseUrl of [
         SPIDERMAN_TOKEN: await token(env.SPIDERMAN_OWNER, "human"),
       });
       assert.equal((await run(["init"])).initialized, true);
-      assert.deepEqual(await run(["whatsapp-personal", "list"], { SPIDERMAN_WHATSAPP_PERSONAL: "true" }), []);
+      assert.deepEqual(
+        await run(["whatsapp-personal", "list"], {
+          SPIDERMAN_WHATSAPP_PERSONAL: "true",
+        }),
+        [],
+      );
       const server = await listen();
       const connection = await run(["connect"], await control(server), {
         provider: "imessage",

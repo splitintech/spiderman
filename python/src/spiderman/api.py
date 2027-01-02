@@ -2,6 +2,29 @@
 from urllib.parse import quote
 
 class GeneratedAPI:
+    def bind_calendar_booking(self, host_booking_key, connection_id, calendar_id):
+        body = {"hostBookingKey": host_booking_key, "connectionId": connection_id, "calendarId": calendar_id}
+        return self.request("/v1/calendar-bookings", "POST", body)
+
+    def calendar_booking(self, booking_id):
+        return self.request("/v1/calendar-bookings/" + quote(str(booking_id), safe="") + "", "GET", None)
+
+    def propose_calendar_booking(self, booking_id, expected_revision, event=None, cancel=None):
+        body = {"expectedRevision": expected_revision}
+        if event is not None: body["event"] = event
+        if cancel is not None: body["cancel"] = cancel
+        return self.request("/v1/calendar-bookings/" + quote(str(booking_id), safe="") + "/propose", "POST", body)
+
+    def settle_calendar_booking(self, booking_id):
+        return self.request("/v1/calendar-bookings/" + quote(str(booking_id), safe="") + "/settle", "POST", None)
+
+    def inspect_calendar_booking(self, booking_id):
+        return self.request("/v1/calendar-bookings/" + quote(str(booking_id), safe="") + "/inspect", "POST", None)
+
+    def accept_calendar_booking(self, booking_id, expected_revision, evidence_action_id):
+        body = {"expectedRevision": expected_revision, "evidenceActionId": evidence_action_id}
+        return self.request("/v1/calendar-bookings/" + quote(str(booking_id), safe="") + "/accept", "POST", body)
+
     def oauth_authorize(self, state):
         body = {"state": state}
         return self.request("/v1/oauth/authorize", "POST", body)

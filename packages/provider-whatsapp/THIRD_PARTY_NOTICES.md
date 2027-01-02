@@ -10,11 +10,8 @@ BlueBubbles and Plivo adapters implement public HTTP contracts. Existing applica
 
 [mautrix/gmessages](https://github.com/mautrix/gmessages) is an independently installed AGPL service. No AGPL bridge implementation is vendored, linked or relicensed here. Personal Google Messages requires a compatible Matrix homeserver, that bridge and device pairing. This client uses the Matrix HTTP interface and has no blanket upstream compatibility claim.
 
-The personal WhatsApp session interface currently requires a supplied paired-session implementation. Baileys is not vendored or silently installed. A pinned, tested Baileys helper and device qualification are pending.
+Personal WhatsApp is opt-in and uses the separately installed MIT `@whiskeysockets/baileys` 7.4.0 package maintained by WhiskeySockets. npm resolves the package from the lockfile. The operator still supplies a physical phone and completes the linked-device challenge. See Baileys's distributed license for its copyright notice and terms.
 
 `packages/mail-mime/src/index.ts` also adapts the MIT MIME builder from the same public Carl Allen commit. Copyright (c) 2026 SplitInTech. Changes introduce a generic transport-only input contract, the X-Spiderman-Key header and bounded attachments. Campaign behavior is not imported. A compatible thin adapter in Carl Allen preserves its MIME boundary and legacy idempotency header. Consumer tests pass locally; publishing the dependency and merging the consumer change remain pending.
 
 Plivo V3 callback canonicalization follows the official public SDK's documented POST format, with queryless callback URLs and duplicate form keys rejected. See https://github.com/plivo/plivo-python/blob/master/plivo/utils/signature_v3.py. No SDK implementation is vendored.
-# Baileys
-
-The opt-in linked-device connector uses `@whiskeysockets/baileys` 7.4.0 (MIT), maintained by WhiskeySockets. npm resolves this dependency separately. See its distributed license for its copyright notice and terms.
