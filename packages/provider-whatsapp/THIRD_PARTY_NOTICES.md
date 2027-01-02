@@ -15,3 +15,6 @@ The personal WhatsApp session interface currently requires a supplied paired-ses
 `packages/mail-mime/src/index.ts` also adapts the MIT MIME builder from the same public Carl Allen commit. Copyright (c) 2026 SplitInTech. Changes introduce a generic transport-only input contract, the X-Spiderman-Key header and bounded attachments. Campaign behavior is not imported. A compatible thin adapter in Carl Allen preserves its MIME boundary and legacy idempotency header. Consumer tests pass locally; publishing the dependency and merging the consumer change remain pending.
 
 Plivo V3 callback canonicalization follows the official public SDK's documented POST format, with queryless callback URLs and duplicate form keys rejected. See https://github.com/plivo/plivo-python/blob/master/plivo/utils/signature_v3.py. No SDK implementation is vendored.
+# Baileys
+
+The opt-in linked-device connector uses `@whiskeysockets/baileys` 7.4.0 (MIT), maintained by WhiskeySockets. npm resolves this dependency separately. See its distributed license for its copyright notice and terms.

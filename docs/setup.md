@@ -20,11 +20,15 @@ Operator allowlists:
 
 - `SPIDERMAN_BRIDGE_ORIGINS`: exact HTTPS origins for Ozzy, BlueBubbles and Matrix. Loopback HTTP is allowed only locally.
 - `SPIDERMAN_MAIL_HOSTS`: exact approved IMAP/SMTP hostnames. Ports are implicit TLS 993/465 in this preview.
+- `SPIDERMAN_MAIL_BROKER_URL` and `SPIDERMAN_MAIL_BROKER_TOKEN`: optional trusted HTTPS token-broker endpoint and operator secret for custom OAuth mail renewal. Supply the same configuration to API and worker profiles.
 - `SPIDERMAN_ANSWER_ORIGINS`: exact HTTPS origins for Plivo answer documents.
 - `SPIDERMAN_META_VERSION`: explicit supported Meta Graph API version; the business adapter stays unregistered without it.
+- `SPIDERMAN_WHATSAPP_PERSONAL=true`: explicitly enables the installed linked-device helper. Configure the same owner and protected store for the pairing command and local runtime.
 - `SPIDERMAN_DISABLED_PROVIDERS`: comma-separated provider IDs. Apply the same list to API, worker and local stdio profiles during maintenance.
 
 Device helpers, Matrix homeserver/AGPL bridge installation and provider webhook ingress are separate prerequisites. Authenticated outbound Mac/Android enrollment is pending. Keep those routes disabled until the deployment and device have been qualified.
+
+For Drive and Sheets, first grant the app access through Google's supported selection or creation flow. Run `spiderman resources CONNECTION_ID` and send `{"resources":["FILE_OR_SPREADSHEET_ID"]}` on stdin. The service verifies each added ID against the provider with the connected grant before changing the broker's resource selection. Send `{"resources":[]}` to withdraw the selection. Files under a selected Drive folder still require their own selection. No Google OAuth token is passed to the browser by this command.
 
 ## MCP and clients
 

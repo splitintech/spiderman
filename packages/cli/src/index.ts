@@ -15,11 +15,16 @@ import {
 } from "@splitin/spiderman-core";
 import {
   GoogleProvider,
+  CalendarBookingLinker,
   OutlookProvider,
   OzzyProvider,
   IMessageProvider,
   MatrixMessagesProvider,
   WhatsAppBusinessProvider,
+  PairedWhatsAppProvider,
+  PersonalWhatsAppSessions,
+  baileysDevice,
+  personalWhatsAppSyncSource,
   PlivoProvider,
   ImapSmtpProvider,
   RcsBusinessProvider,
@@ -28,6 +33,7 @@ import {
   googleReconciliationStrategies,
   googleSyncSources,
   imapSyncSource,
+  imapTokenBroker,
   imessageSyncSource,
   matrixSyncSource,
   outlookSyncSource,
@@ -110,6 +116,9 @@ async function runtime(create = false) {
     .register(
       new ImapSmtpProvider(
         (process.env.SPIDERMAN_MAIL_HOSTS ?? "").split(",").filter(Boolean),
+        process.env.SPIDERMAN_MAIL_BROKER_URL
+          ? imapTokenBroker(process.env.SPIDERMAN_MAIL_BROKER_URL, process.env.SPIDERMAN_MAIL_BROKER_TOKEN ?? "")
+          : undefined,
       ),
     )
     .register(new RcsBusinessProvider());
@@ -117,6 +126,10 @@ async function runtime(create = false) {
     engine.register(
       new WhatsAppBusinessProvider(process.env.SPIDERMAN_META_VERSION),
     );
+  const personalWhatsApp = process.env.SPIDERMAN_WHATSAPP_PERSONAL === "true"
+    ? new PersonalWhatsAppSessions(engine, baileysDevice())
+    : undefined;
+  if (personalWhatsApp) engine.register(new PairedWhatsAppProvider(personalWhatsApp));
   const sync = new SyncCoordinator(engine);
   for (const source of [
     ...googleSyncSources(),
@@ -124,6 +137,7 @@ async function runtime(create = false) {
     imapSyncSource(),
     imessageSyncSource(),
     matrixSyncSource(),
+    ...(personalWhatsApp ? [personalWhatsAppSyncSource()] : []),
   ])
     sync.register(source);
   const reconciliation = new ReconciliationCoordinator(engine);
@@ -146,6 +160,7 @@ async function runtime(create = false) {
     store,
     vault,
     engine,
+    personalWhatsApp,
     sync,
     voice: new VoiceCoordinator(engine, {
       artifactBaseUrl: process.env.SPIDERMAN_ARTIFACT_BASE_URL,
@@ -165,6 +180,8 @@ async function main() {
         "disconnect",
         "connections",
         "capabilities",
+        "booking",
+        "whatsapp-personal",
         "actions",
         "approve",
         "policies",
@@ -200,6 +217,43 @@ async function main() {
     });
     return;
   }
+  if (command === "whatsapp-personal") {
+    const owner = process.env.SPIDERMAN_OWNER;
+    if (!owner) throw new Error("SPIDERMAN_OWNER_required");
+    const { engine, store, personalWhatsApp } = await runtime();
+    try {
+      if (!personalWhatsApp) throw new Error("personal_whatsapp_disabled");
+      const [operation, sessionId] = args;
+      if (operation === "list") output(await personalWhatsApp.list(owner));
+      else if (operation === "pair") {
+        engine.provider("whatsapp-personal");
+        const input = await stdin();
+        const resources: unknown = input.resources ?? [];
+        if (!Array.isArray(resources) || resources.length > 100 || resources.some((resource) => typeof resource !== "string" || !/^\+[1-9]\d{7,14}$/.test(resource)))
+          throw new Error("personal_whatsapp_peer_invalid");
+        const session = await personalWhatsApp.pair(owner, input.phone, (code) => {
+          process.stderr.write(`Enter this device link code in WhatsApp: ${code}\n`);
+        });
+        const connection = await engine.connect(owner, "whatsapp-personal", { sessionId: session.id }, resources);
+        output({ session, connection });
+      } else if (operation === "connect" && sessionId) {
+        const input = await stdin();
+        output(input.connectionId
+          ? await engine.reconnect(owner, input.connectionId, { sessionId }, input.resources)
+          : await engine.connect(owner, "whatsapp-personal", { sessionId }, input.resources ?? []));
+      } else if (operation === "unpair" && sessionId) {
+        const accountId = await personalWhatsApp.identity(owner, sessionId);
+        for (const connection of await engine.connections(owner))
+          if (connection.provider === "whatsapp-personal" && connection.accountId === accountId && connection.status === "ready")
+            await engine.disconnect(owner, connection.id);
+        await personalWhatsApp.unpair(owner, sessionId);
+        output({ unpaired: true });
+      } else throw new Error("personal_whatsapp_command_invalid");
+    } finally {
+      await store.close();
+    }
+    return;
+  }
   if (command === "serve") {
     const { engine, sync, voice, reconciliation, subscriptions } =
       await runtime();
@@ -211,6 +265,7 @@ async function main() {
       throw new Error("SPIDERMAN_OWNER_required");
     const port = Number(flag("port", "8787"));
     const app = createApp(engine, {
+      calendarBookings: new CalendarBookingLinker(engine),
       sync,
       voice,
       reconciliation,
@@ -436,6 +491,20 @@ async function main() {
       if (!id) throw new Error("connection_id_required");
       output(await sdk.capabilities(id));
       break;
+    case "booking": {
+      const base = "/v1/calendar-bookings";
+      if (id === "bind") output(await sdk.request(base, "POST", await stdin()));
+      else {
+        const booking = args[1];
+        if (!booking) throw new Error("booking_id_required");
+        const path = base + "/" + encodeURIComponent(booking);
+        if (id === "get") output(await sdk.request(path));
+        else if (id === "propose" || id === "accept") output(await sdk.request(path + "/" + id, "POST", await stdin()));
+        else if (id === "inspect" || id === "settle") output(await sdk.request(path + "/" + id, "POST", {}));
+        else throw new Error("booking_command_invalid");
+      }
+      break;
+    }
     case "actions":
       if (id === "reconcile") {
         if (!args[1]) throw Error("action_id_required");
