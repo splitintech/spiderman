@@ -83,6 +83,7 @@ export function googleSyncSources(): SyncSource[] {
       name: "calendar.changes",
       provider: "google-calendar",
       expiredCursorErrors: ["provider_http_410"],
+      recoveryCursor() { return { recovering: true }; },
       request(resource, cursor) {
         return {
           operation: "calendar.events",
@@ -98,7 +99,7 @@ export function googleSyncSources(): SyncSource[] {
         const data = object(raw);
         if (data.items !== undefined && !Array.isArray(data.items))
           throw new ConnectorError("sync_response_invalid");
-        const bootstrapping = !cursor?.syncToken;
+        const bootstrapping = !cursor?.syncToken && !cursor?.recovering;
         // Initial discovery establishes a cursor, not an automatic personal-calendar replica.
         const events = bootstrapping
           ? []
@@ -109,16 +110,19 @@ export function googleSyncSources(): SyncSource[] {
                 ":" +
                 required(event.id) +
                 ":" +
-                required(event.etag ?? event.updated),
+                required(event.etag ?? event.updated ?? (event.status === "cancelled" ? "cancelled" : undefined)),
               type:
                 event.status === "cancelled"
                   ? "calendar.event_cancelled"
-                  : "calendar.event_changed",
-              content: { calendarId: resource, event },
+                  : cursor?.recovering ? "calendar.event_resynced" : "calendar.event_changed",
+              content: { calendarId: resource, event: cursor?.recovering
+                ? { id: event.id, etag: event.etag, updated: event.updated, status: event.status }
+                : event },
             }));
         const next: SourceCursor = data.nextPageToken
           ? {
               ...(cursor?.syncToken ? { syncToken: cursor.syncToken } : {}),
+              ...(cursor?.recovering ? { recovering: true } : {}),
               pageToken: required(data.nextPageToken),
             }
           : { syncToken: required(data.nextSyncToken) };

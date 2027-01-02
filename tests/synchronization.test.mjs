@@ -162,6 +162,23 @@ test("calendar bootstrap does not mirror personal events; changes preserve cance
   assert.equal(next.cursor.syncToken, "new");
 });
 
+test("Calendar cursor recovery carries across pages and preserves minimal cancellation tombstones", () => {
+  const source = googleSyncSources().find((s) => s.name === "calendar.changes");
+  const first = source.parse({
+    items: [{ id: "personal", etag: "v2", summary: "not replayed in the recovery event" }],
+    nextPageToken: "second-page",
+  }, "calendar", source.recoveryCursor());
+  assert.equal(first.events[0].type, "calendar.event_resynced");
+  assert.ok(!Object.hasOwn(first.events[0].content.event, "summary"));
+  assert.deepEqual(first.cursor, { pageToken: "second-page", recovering: true });
+  const complete = source.parse({
+    items: [{ id: "removed", status: "cancelled" }], nextSyncToken: "replacement",
+  }, "calendar", first.cursor);
+  assert.equal(complete.events[0].type, "calendar.event_cancelled");
+  assert.equal(complete.events[0].sourceId, "calendar:calendar:removed:cancelled");
+  assert.deepEqual(complete.cursor, { syncToken: "replacement" });
+});
+
 test("pausing retains the single source identity and resuming a blocked read creates a new command", async () => {
   const f = fixture();
   try {

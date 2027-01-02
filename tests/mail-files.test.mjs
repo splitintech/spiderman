@@ -130,8 +130,11 @@ test("Drive upload/download and conditional move use fixed endpoints and validat
 });
 test("Sheets compare conflicts stop writes and non-atomic updates require explicit acknowledgment", async () => {
   let writes = 0;
-  const p = new GoogleProvider("google-sheets", async (_url, init) => {
-    if (init.method === "GET") return Response.json({ values: [["newer"]] });
+  const p = new GoogleProvider("google-sheets", async (url, init) => {
+    if (init.method === "GET") {
+      assert.equal(new URL(url).searchParams.get("valueRenderOption"), "FORMULA");
+      return Response.json({ values: [["=SUM(1,2)"]] });
+    }
     writes++;
     return Response.json({ spreadsheetId: "sheet" });
   });
@@ -139,7 +142,7 @@ test("Sheets compare conflicts stop writes and non-atomic updates require explic
     spreadsheetId: "sheet",
     range: "A1",
     values: [["overwrite"]],
-    expectedValues: [["old"]],
+    expectedValues: [["=SUM(2,1)"]],
     allowNonAtomicWrite: true,
   };
   await assert.rejects(
@@ -147,6 +150,8 @@ test("Sheets compare conflicts stop writes and non-atomic updates require explic
     /spreadsheet_conflict/,
   );
   assert.equal(writes, 0);
+  await p.execute("sheets.update", { ...input, expectedValues: [["=SUM(1,2)"]] }, ctx);
+  assert.equal(writes, 1);
   await assert.rejects(
     p.execute(
       "sheets.update",

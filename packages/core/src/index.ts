@@ -111,6 +111,7 @@ export class Engine {
     readonly store: Store,
     readonly vault: Vault,
     readonly now = () => Date.now(),
+    readonly disabledProviders: ReadonlySet<string> = new Set(),
   ) {}
   register(provider: Provider) {
     must(!this.providers.has(provider.manifest.provider), "duplicate_provider");
@@ -119,7 +120,8 @@ export class Engine {
   }
   provider(name: string) {
     const p = this.providers.get(name);
-    if (!p) throw new ConnectorError("provider_unavailable");
+    if (!p || this.disabledProviders.has(name))
+      throw new ConnectorError("provider_unavailable");
     return p;
   }
   async connect(
@@ -336,9 +338,18 @@ export class Engine {
         accountId: c.accountId,
         state: c.status,
         issues: [],
-        qualification: this.provider(c.provider).manifest.qualification,
+        qualification:
+          this.providers.get(c.provider)?.manifest.qualification ??
+          "automated_only",
       };
-      if (c.status !== "ready") item.issues.push("connection_" + c.status);
+      if (
+        this.disabledProviders.has(c.provider) ||
+        !this.providers.has(c.provider)
+      ) {
+        item.state = "unavailable";
+        item.issues.push("provider_unavailable");
+      } else if (c.status !== "ready")
+        item.issues.push("connection_" + c.status);
       else {
         const actual = await this.connection(owner, c.id);
         try {
@@ -418,6 +429,14 @@ export class Engine {
       op.scopes.every((s) => c.scopes.includes(s)),
       "scope_missing",
     );
+    if (op.explicitResource)
+      for (const key of op.resourceKeys ?? []) {
+        const resource = input[key];
+        must(
+          typeof resource === "string" && c.resources.includes(resource),
+          "resource_denied",
+        );
+      }
     const selectedProvider = [
       "google-drive",
       "google-sheets",
@@ -470,7 +489,16 @@ export class Engine {
   }
   async capabilities(owner: string, id: string) {
     const c = await this.connection(owner, id);
-    const p = this.provider(c.provider);
+    const p = this.providers.get(c.provider);
+    if (!p || this.disabledProviders.has(c.provider))
+      return {
+        provider: c.provider,
+        version: p?.manifest.version ?? "unavailable",
+        transport: p?.manifest.transport,
+        qualification: p?.manifest.qualification ?? "automated_only",
+        status: "unavailable",
+        operations: [],
+      };
     return {
       provider: p.manifest.provider,
       version: p.manifest.version,
@@ -483,6 +511,8 @@ export class Engine {
               .filter(
                 (o) =>
                   o.scopes.every((s) => c.scopes.includes(s)) &&
+                  (!o.explicitResource ||
+                    c.resources.some((key) => key !== "*")) &&
                   (c.resources.includes("*") ||
                     ![
                       "google-drive",
@@ -546,7 +576,7 @@ export class Engine {
       );
       let policyId: string | undefined;
       let allowed = op.risk === "read" || op.risk === "draft";
-      if (op.risk === "write")
+      if (op.risk === "write" && !op.requiresReview)
         for (const policy of await tx.list<Policy>("policy", owner)) {
           if (
             policy.connectionId !== c.id ||
@@ -657,13 +687,17 @@ export class Engine {
       "policy_expiry_invalid",
     );
     for (const n of parsed.operations) {
-      must(this.operation(c, n).risk === "write", "policy_operation_invalid");
-      for (const key of this.operation(c, n).policyKeys ?? [])
+      const operation = this.operation(c, n);
+      must(
+        operation.risk === "write" && !operation.requiresReview,
+        "policy_operation_invalid",
+      );
+      for (const key of operation.policyKeys ?? [])
         must(
           Object.hasOwn(parsed.inputEquals ?? {}, key),
           "policy_input_constraint_required",
         );
-      for (const key of this.operation(c, n).secretKeys ?? [])
+      for (const key of operation.secretKeys ?? [])
         must(
           !Object.hasOwn(parsed.inputEquals ?? {}, key),
           "policy_secret_constraint_forbidden",
@@ -1017,6 +1051,12 @@ export class Engine {
         )
           continue;
         const c = await tx.get<Connection>("connection", a.connectionId);
+        if (
+          c &&
+          (this.disabledProviders.has(c.provider) ||
+            !this.providers.has(c.provider))
+        )
+          continue;
         if (!c || c.status !== "ready" || c.revision !== a.connectionRevision) {
           a.state = "cancelled";
           a.error = "connection_changed";
@@ -1025,7 +1065,18 @@ export class Engine {
         }
         if (a.policyId) {
           const p = await tx.get<Policy>("policy", a.policyId);
-          if (!p || p.owner !== a.owner || p.expiresAt <= this.now()) {
+          const requiresReview = this.providers
+            .get(c.provider)
+            ?.manifest.operations.some(
+              (operation) =>
+                operation.name === a.operation && operation.requiresReview,
+            );
+          if (
+            !p ||
+            p.owner !== a.owner ||
+            p.expiresAt <= this.now() ||
+            requiresReview
+          ) {
             a.state = "awaiting_approval";
             delete a.policyId;
             await tx.put("action", a.id, a.owner, a);

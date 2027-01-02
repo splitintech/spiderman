@@ -172,3 +172,61 @@ test("IMAP reconciliation requires a verified Sent folder and exact action, send
     [],
   );
 });
+
+test("SMTP acceptance and the optional exact Sent copy stay distinct", async () => {
+  const f = fixture();
+  const input = {
+    recipients: ["bob@example.test"],
+    subject: "Fixture",
+    text: "A reviewed message",
+    sentCopyFolder: "Sent",
+  };
+  const messageId = `<${ctx.actionId}@spiderman.local>`;
+  let sent = 0;
+  let raw;
+  let copies = 0;
+  f.p.smtp = () => ({
+    close() {},
+    async sendMail(options) {
+      sent++;
+      raw = options.raw;
+      assert.deepEqual(options.envelope, {
+        from: "alice@example.test",
+        to: input.recipients,
+      });
+      return { messageId, accepted: input.recipients, rejected: [] };
+    },
+  });
+  f.imap.search = async () => [];
+  f.imap.append = async (path, bytes) => {
+    copies++;
+    assert.equal(path, "Sent");
+    assert.deepEqual(bytes, raw);
+    return { uid: 122 };
+  };
+  await assert.rejects(
+    f.p.execute("mail.send", input, ctx),
+    /sent_folder_unverified/,
+  );
+  assert.equal(sent, 0);
+  const configured = { ...ctx, credentials: { sentFolder: "Sent" } };
+  const result = await f.p.execute("mail.send", input, configured);
+  assert.equal(result.providerId, messageId);
+  assert.deepEqual(result.data.sentCopy, {
+    state: "stored",
+    folder: "Sent",
+    uid: 122,
+  });
+  assert.equal(result.data.delivery, "smtp_accepted_not_recipient_delivery");
+  assert.equal(copies, 1);
+  f.imap.append = async () => {
+    throw Error("offline");
+  };
+  const offline = await f.p.execute("mail.send", input, configured);
+  assert.equal(offline.providerId, messageId);
+  assert.deepEqual(offline.data.sentCopy, {
+    state: "unconfirmed",
+    folder: "Sent",
+  });
+  assert.equal(sent, 2);
+});

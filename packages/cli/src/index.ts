@@ -28,6 +28,7 @@ import {
   googleReconciliationStrategies,
   googleSyncSources,
   imapSyncSource,
+  imessageSyncSource,
   outlookSyncSource,
   outlookReconciliationStrategy,
   imapReconciliationStrategy,
@@ -78,7 +79,13 @@ async function runtime(create = false) {
     ? Buffer.from(process.env.SPIDERMAN_MASTER_KEY, "hex")
     : masterKey(flag("profile", "default"), create);
   const vault = new EncryptedVault(store, key),
-    engine = new Engine(store, vault);
+    disabledProviders = new Set(
+      (process.env.SPIDERMAN_DISABLED_PROVIDERS ?? "")
+        .split(",")
+        .map((name) => name.trim())
+        .filter(Boolean),
+    ),
+    engine = new Engine(store, vault, undefined, disabledProviders);
   engine
     .register(refreshing(new GoogleProvider("gmail")))
     .register(refreshing(new GoogleProvider("google-drive")))
@@ -114,6 +121,7 @@ async function runtime(create = false) {
     ...googleSyncSources(),
     outlookSyncSource(),
     imapSyncSource(),
+    imessageSyncSource(),
   ])
     sync.register(source);
   const reconciliation = new ReconciliationCoordinator(engine);
@@ -246,8 +254,10 @@ async function main() {
               }
             : undefined,
       });
-    serve({ fetch: app.fetch, hostname: flag("host", "127.0.0.1"), port });
-    process.stderr.write("Spiderman listening on loopback " + port + "\n");
+    const host = flag("host", "127.0.0.1");
+    serve({ fetch: app.fetch, hostname: host, port }, (address) => {
+      process.stderr.write(`Spiderman listening on ${host}:${address.port}\n`);
+    });
     return;
   }
   if (command === "mcp") {

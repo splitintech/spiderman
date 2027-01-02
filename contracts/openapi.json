@@ -3855,6 +3855,12 @@
                     "type": "string"
                   }
                 },
+                "explicitResource": {
+                  "type": "boolean"
+                },
+                "requiresReview": {
+                  "type": "boolean"
+                },
                 "recipientKeys": {
                   "type": "array",
                   "items": {

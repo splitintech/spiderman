@@ -120,6 +120,7 @@ export class MatrixMessagesProvider implements Provider {
       {
         ...send,
         name: "message.send",
+        resourceKeys: ["recipient"],
         input: z
           .object({
             recipient: address,
@@ -149,8 +150,53 @@ export class MatrixMessagesProvider implements Provider {
         "GET",
         required(c, "accessToken"),
       );
-    if (!who.user_id) throw new ConnectorError("matrix_identity_unverified");
+    if (typeof who.user_id !== "string" || !who.user_id.startsWith("@"))
+      throw new ConnectorError("matrix_identity_unverified");
+    if (typeof who.device_id !== "string" || who.device_id !== c.deviceId)
+      throw new ConnectorError("matrix_device_unverified");
+    const rooms = z
+      .record(
+        z.string().regex(/^![^\s:]+:[^\s]+$/),
+        z
+          .object({
+            transport: z.enum(["rcs", "sms", "mms"]),
+            owner: z.string(),
+          })
+          .strict(),
+      )
+      .parse(c.rooms);
+    if (Object.keys(rooms).length === 0 || Object.keys(rooms).length > 100)
+      throw new ConnectorError("matrix_rooms_invalid");
+    for (const [room, binding] of Object.entries(rooms)) {
+      if (binding.owner !== who.user_id)
+        throw new ConnectorError("bridge_transport_unverified");
+      await this.requireMembership(
+        origin,
+        required(c, "accessToken"),
+        room,
+        who.user_id,
+      );
+    }
     return { accountId: who.user_id, scopes: ["messages"] };
+  }
+
+  private async requireMembership(
+    origin: string,
+    token: string,
+    room: string,
+    accountId: string,
+    signal?: AbortSignal,
+  ) {
+    const member = await json(
+      this.http,
+      `${origin}/_matrix/client/v3/rooms/${encodeURIComponent(room)}/state/m.room.member/${encodeURIComponent(accountId)}`,
+      "GET",
+      token,
+      undefined,
+      signal,
+    );
+    if (member.membership !== "join")
+      throw new ConnectorError("matrix_room_not_joined");
   }
   async execute(
     name: string,
@@ -161,6 +207,38 @@ export class MatrixMessagesProvider implements Provider {
     if (!spec) throw new ConnectorError("operation_unavailable");
     const a = spec.input.parse(raw) as any,
       origin = localEndpoint(ctx.credentials, this.origins);
+    const room = name === "message.history" ? a.roomId : a.recipient;
+    // The recorded Google Messages transport is checked before any Matrix call.
+    const bindings = ctx.credentials.rooms as
+        Record<string, { transport: string; owner: string }> | undefined,
+      binding = bindings?.[room];
+    if (
+      !binding ||
+      binding.owner !== ctx.connection.accountId ||
+      (name === "message.send" && binding.transport !== a.transport)
+    )
+      throw new ConnectorError("bridge_transport_unverified");
+    const token = required(ctx.credentials, "accessToken"),
+      current = await json(
+        this.http,
+        origin + "/_matrix/client/v3/account/whoami",
+        "GET",
+        token,
+        undefined,
+        ctx.signal,
+      );
+    if (
+      current.user_id !== ctx.connection.accountId ||
+      current.device_id !== required(ctx.credentials, "deviceId")
+    )
+      throw new ConnectorError("matrix_device_unverified");
+    await this.requireMembership(
+      origin,
+      token,
+      room,
+      ctx.connection.accountId,
+      ctx.signal,
+    );
     if (name === "message.history") {
       const data = await json(
         this.http,
@@ -170,23 +248,12 @@ export class MatrixMessagesProvider implements Provider {
           "/messages?dir=b&limit=50" +
           (a.from ? "&from=" + encodeURIComponent(a.from) : ""),
         "GET",
-        required(ctx.credentials, "accessToken"),
+        token,
         undefined,
         ctx.signal,
       );
       return { data };
     }
-    // Room membership is not sufficient to prove a Google Messages transport. A
-    // bridge-maintained room binding must be configured, and no SMS fallback occurs.
-    const bindings = ctx.credentials.rooms as
-        Record<string, { transport: string; owner: string }> | undefined,
-      binding = bindings?.[a.recipient];
-    if (
-      !binding ||
-      binding.owner !== ctx.connection.accountId ||
-      binding.transport !== a.transport
-    )
-      throw new ConnectorError("bridge_transport_unverified");
     const data = await json(
       this.http,
       origin +
@@ -195,7 +262,7 @@ export class MatrixMessagesProvider implements Provider {
         "/send/m.room.message/" +
         ctx.actionId,
       "PUT",
-      required(ctx.credentials, "accessToken"),
+      token,
       { msgtype: "m.text", body: a.text },
       ctx.signal,
     );

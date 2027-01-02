@@ -131,12 +131,14 @@ export class ImapSmtpProvider implements Provider {
             unseen: z.boolean().optional(),
           })
           .strict(),
+        resourceKeys: ["folder"],
       },
       {
         name: "mail.get",
         risk: "read",
         scopes: ["mail"],
         input: z.object({ folder, uid: id }).strict(),
+        resourceKeys: ["folder"],
       },
       {
         name: "mail.send",
@@ -147,9 +149,11 @@ export class ImapSmtpProvider implements Provider {
             recipients: z.array(z.email()).min(1).max(20),
             subject: z.string().max(1000),
             text: z.string().max(100000),
+            sentCopyFolder: folder.optional(),
           })
           .strict(),
         recipientKeys: ["recipients"],
+        resourceKeys: ["sentCopyFolder"],
       },
     ] satisfies Operation[],
   };
@@ -237,6 +241,25 @@ export class ImapSmtpProvider implements Provider {
     if (!spec) throw new ConnectorError("operation_unavailable");
     const a = spec.input.parse(raw) as any;
     if (name === "mail.send") {
+      if (a.sentCopyFolder && ctx.credentials.sentFolder !== a.sentCopyFolder)
+        throw new ConnectorError("sent_folder_unverified");
+      const messageId = "<" + ctx.actionId + "@spiderman.local>",
+        mime = a.sentCopyFolder
+          ? Buffer.from(
+              buildMime(
+                {
+                  from: { address: ctx.connection.accountId },
+                  to: a.recipients.map((address: string) => ({ address })),
+                  subject: a.subject,
+                  text: a.text,
+                  rfcMessageId: messageId,
+                  idempotencyKey: ctx.actionId,
+                  headers: {},
+                },
+                new Date(),
+              ),
+            )
+          : undefined;
       const smtp = this.smtp(ctx.credentials);
       try {
         await ctx.beforeDispatch?.();
@@ -245,10 +268,17 @@ export class ImapSmtpProvider implements Provider {
           to: a.recipients,
           subject: a.subject,
           text: a.text,
-          messageId: "<" + ctx.actionId + "@spiderman.local>",
+          messageId,
+          ...(mime && {
+            raw: mime,
+            envelope: { from: ctx.connection.accountId, to: a.recipients },
+          }),
         });
         if (!result.messageId || !result.accepted?.length)
           throw new ConnectorError("smtp_not_accepted");
+        const sentCopy = mime
+          ? await this.saveSentCopy(ctx, a.sentCopyFolder, messageId, mime)
+          : undefined;
         return {
           providerId: result.messageId,
           data: {
@@ -256,6 +286,7 @@ export class ImapSmtpProvider implements Provider {
             accepted: result.accepted,
             rejected: result.rejected,
             delivery: "smtp_accepted_not_recipient_delivery",
+            ...(sentCopy && { sentCopy }),
           },
         };
       } catch (error) {
@@ -517,6 +548,50 @@ export class ImapSmtpProvider implements Provider {
       throw new ConnectorError("imap_operation_failed", spec.risk !== "read");
     } finally {
       await imap.logout().catch(() => {});
+    }
+  }
+
+  private async saveSentCopy(
+    ctx: ProviderContext,
+    path: string,
+    messageId: string,
+    mime: Buffer,
+  ) {
+    let imap: ImapFlow | undefined;
+    try {
+      await ctx.beforeDispatch?.();
+      imap = this.imap(ctx.credentials);
+      await imap.connect();
+      const lock = await imap.getMailboxLock(path);
+      try {
+        await ctx.beforeDispatch?.();
+        const ids =
+          (await imap.search(
+            { header: { "message-id": messageId } },
+            { uid: true },
+          )) || [];
+        for (const uid of ids.slice(0, 10)) {
+          const saved = await imap.fetchOne(
+            String(uid),
+            { envelope: true },
+            { uid: true },
+          );
+          if (saved && saved.envelope?.messageId === messageId)
+            return { state: "already_stored", folder: path, uid };
+        }
+        await ctx.beforeDispatch?.();
+        const saved = await imap.append(path, mime, ["\\Seen"]);
+        return saved && saved.uid
+          ? { state: "stored", folder: path, uid: saved.uid }
+          : { state: "unconfirmed", folder: path };
+      } finally {
+        lock.release();
+      }
+    } catch {
+      // SMTP already accepted; a missing copy never authorizes resending it.
+      return { state: "unconfirmed", folder: path };
+    } finally {
+      if (imap) await imap.logout().catch(() => imap?.close());
     }
   }
 }

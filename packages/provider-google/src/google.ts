@@ -413,11 +413,11 @@ const sheets = [
     "sheets.read",
     "read",
     "sheets.read",
-    z.object({ spreadsheetId: id, range: s }).strict(),
+    z.object({ spreadsheetId: id, range: s, valueRenderOption: z.enum(["FORMATTED_VALUE", "UNFORMATTED_VALUE", "FORMULA"]).optional() }).strict(),
     ["spreadsheetId"],
   ),
   op("sheets.create", "write", "sheets.write", z.object({ title: s }).strict()),
-  op(
+  { ...op(
     "sheets.update",
     "write",
     "sheets.write",
@@ -439,7 +439,7 @@ const sheets = [
       })
       .strict(),
     ["spreadsheetId"],
-  ),
+  ), requiresReview: true },
   op(
     "sheets.append",
     "write",
@@ -792,7 +792,7 @@ export class GoogleProvider implements Provider {
     if (operation === "sheets.update") {
       const existing = await json(
         this.http,
-        sheet + "/" + e(a.spreadsheetId) + "/values/" + e(a.range),
+        sheet + "/" + e(a.spreadsheetId) + "/values/" + e(a.range) + "?valueRenderOption=FORMULA",
         "GET",
         token,
         undefined,
@@ -1201,7 +1201,8 @@ export class GoogleProvider implements Provider {
         url = sheet + "/" + e(a.spreadsheetId);
         break;
       case "sheets.read":
-        url = sheet + "/" + e(a.spreadsheetId) + "/values/" + e(a.range);
+        url = sheet + "/" + e(a.spreadsheetId) + "/values/" + e(a.range) +
+          (a.valueRenderOption ? "?valueRenderOption=" + a.valueRenderOption : "");
         break;
       case "sheets.create":
         url = sheet;

@@ -21,6 +21,7 @@ export class IMessageProvider implements Provider {
         risk: "write",
         scopes: ["messages"],
         recipientKeys: ["recipient"],
+        resourceKeys: ["recipient"],
         stagingKeys: ["contentBase64"],
         input: z
           .object({
@@ -47,6 +48,7 @@ export class IMessageProvider implements Provider {
           .object({ recipient: guid, text: z.string().min(1).max(10000) })
           .strict(),
         recipientKeys: ["recipient"],
+        resourceKeys: ["recipient"],
       },
       {
         name: "message.history",
@@ -57,6 +59,20 @@ export class IMessageProvider implements Provider {
             chatGuid: guid,
             after: z.number().int().optional(),
             offset: z.number().int().min(0).default(0),
+          })
+          .strict(),
+        resourceKeys: ["chatGuid"],
+      },
+      {
+        name: "message.changes",
+        risk: "read",
+        scopes: ["messages"],
+        explicitResource: true,
+        input: z
+          .object({
+            chatGuid: guid,
+            after: z.number().int().nonnegative().optional(),
+            offset: z.number().int().nonnegative().default(0),
           })
           .strict(),
         resourceKeys: ["chatGuid"],
@@ -93,6 +109,11 @@ export class IMessageProvider implements Provider {
     const spec = this.manifest.operations.find((o) => o.name === name);
     if (!spec) throw new ConnectorError("operation_unavailable");
     const a = spec.input.parse(raw) as any;
+    if (
+      name === "message.changes" &&
+      !ctx.connection.resources.includes(a.chatGuid)
+    )
+      throw new ConnectorError("explicit_chat_required");
     if (name === "message.attachment") {
       const bytes = Buffer.from(a.contentBase64, "base64");
       if (!bytes.length || bytes.length > 6_000_000)
@@ -134,8 +155,12 @@ export class IMessageProvider implements Provider {
             chatGuid: a.chatGuid,
             after: a.after,
             offset: a.offset,
-            limit: 100,
-            sort: "ASC",
+            limit:
+              name === "message.changes" && a.after === undefined ? 1 : 100,
+            sort:
+              name === "message.changes" && a.after === undefined
+                ? "DESC"
+                : "ASC",
             with: ["handle"],
           };
     const data = await json(

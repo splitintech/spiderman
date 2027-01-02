@@ -45,8 +45,8 @@ jobs:
       - run: npm run check
         env:
           SPIDERMAN_TEST_DATABASE_URL: postgresql://postgres:synthetic-test-password@localhost:5432/postgres
-      - run: npm run pack:all && npm run check:archives && npm run test:install && npm run test:install:boundary && npm run licenses
       - run: python -m pip wheel --no-deps ./python --wheel-dir artifacts/python
+      - run: npm run pack:all && npm run check:archives && npm run test:install && npm run test:install:boundary && npm run licenses
       - run: npm audit --audit-level=high
       - uses: actions/upload-artifact@v4
         with:

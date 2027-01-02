@@ -26,6 +26,7 @@ export interface SyncSource {
   };
   /** A provider-expired cursor must emit a gap before a controlled bootstrap. */
   expiredCursorErrors?: string[];
+  recoveryCursor?(): SourceCursor;
 }
 export type { SyncSchedule } from "@splitin/spiderman-contracts";
 import type { SyncSchedule } from "@splitin/spiderman-contracts";
@@ -211,7 +212,7 @@ export class SyncCoordinator {
             "sync.cursor_expired",
             { source: row.source, resource: row.resource },
           );
-          delete row.cursor;
+          row.cursor = source.recoveryCursor?.();
           row.bootstrapPages = 0;
           row.failures = 0;
           row.generation++;

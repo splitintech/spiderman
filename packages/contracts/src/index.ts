@@ -53,6 +53,8 @@ export interface Operation {
   scopes: string[];
   input: z.ZodType<Record<string, unknown>>;
   resourceKeys?: string[];
+  explicitResource?: boolean;
+  requiresReview?: boolean;
   recipientKeys?: string[];
   policyKeys?: string[];
   secretKeys?: string[];
@@ -275,6 +277,8 @@ export const capabilitiesSchema = z
           risk: z.enum(["read", "draft", "write", "destructive"]),
           scopes: z.array(z.string()),
           resourceKeys: z.array(z.string()).optional(),
+          explicitResource: z.boolean().optional(),
+          requiresReview: z.boolean().optional(),
           recipientKeys: z.array(z.string()).optional(),
           policyKeys: z.array(z.string()).optional(),
           secretKeys: z.array(z.string()).optional(),
