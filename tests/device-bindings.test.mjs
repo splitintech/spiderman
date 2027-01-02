@@ -4,6 +4,7 @@ import { Engine, SyncCoordinator } from "@splitin/spiderman-core";
 import {
   IMessageProvider,
   imessageSyncSource,
+  matrixSyncSource,
   MatrixMessagesProvider,
 } from "@splitin/spiderman-providers";
 import { SqliteStore } from "@splitin/spiderman-store-sqlite";
@@ -85,6 +86,121 @@ test("BlueBubbles sync binds an explicitly selected chat and deduplicates after 
   } finally {
     await store.close();
   }
+});
+
+test("Matrix stages reviewed RCS/MMS media and resumes room polling with a durable gap marker", async () => {
+  const owner = "@alice:fixture.test",
+    room = "!selected:fixture.test",
+    deviceId = "fixture-device";
+  const calls = [];
+  const p = new MatrixMessagesProvider([origin], async (url, init) => {
+    const endpoint = new URL(url);
+    calls.push({ endpoint, init });
+    if (endpoint.pathname.endsWith("/whoami"))
+      return Response.json({ user_id: owner, device_id: deviceId });
+    if (endpoint.pathname.includes("/state/"))
+      return Response.json({ membership: "join" });
+    if (endpoint.pathname.endsWith("/upload"))
+      return Response.json({
+        content_uri: "mxc://fixture.test/approved-media",
+      });
+    if (endpoint.pathname.includes("/send/"))
+      return Response.json({ event_id: "$media-sent" });
+    return Response.json({
+      next_batch: "next",
+      rooms: {
+        join: {
+          [room]: {
+            timeline: {
+              limited: true,
+              prev_batch: "more-history",
+              events: [
+                {
+                  event_id: "$mine",
+                  type: "m.room.message",
+                  sender: owner,
+                  content: { body: "echo" },
+                },
+                {
+                  event_id: "$theirs",
+                  type: "m.room.message",
+                  sender: "@bob:fixture.test",
+                  content: {
+                    msgtype: "m.image",
+                    url: "mxc://fixture.test/latest",
+                  },
+                },
+              ],
+            },
+          },
+        },
+      },
+    });
+  });
+  const credentials = {
+    endpoint: origin,
+    deviceId,
+    mediaEnabled: true,
+    accessToken: "fixture",
+    rooms: { [room]: { owner, transport: "mms" } },
+  };
+  const ctx = {
+    credentials,
+    actionId: "reviewed-action",
+    connection: { accountId: owner },
+    signal: AbortSignal.timeout(5000),
+  };
+  const input = {
+    recipient: room,
+    transport: "mms",
+    filename: "fixture.png",
+    contentType: "image/png",
+    contentBase64: "YQ==",
+  };
+  await assert.rejects(
+    p.execute("message.media", { ...input, transport: "sms" }, ctx),
+  );
+  const sent = await p.execute("message.media", input, ctx);
+  assert.equal(sent.data.matrixEventId, "$media-sent");
+  assert.equal(sent.data.delivery, "bridge_accepted_not_carrier_verified");
+  const upload = calls.find(({ endpoint }) =>
+    endpoint.pathname.endsWith("/upload"),
+  );
+  assert.deepEqual(Buffer.from(upload.init.body), Buffer.from("a"));
+  const wire = calls.find(({ endpoint }) =>
+    endpoint.pathname.endsWith("/send/m.room.message/reviewed-action"),
+  );
+  assert.equal(
+    JSON.parse(wire.init.body).url,
+    "mxc://fixture.test/approved-media",
+  );
+  const source = matrixSyncSource();
+  const first = await p.execute(
+    "message.changes",
+    source.request(room).input,
+    ctx,
+  );
+  assert.deepEqual(source.parse(first.data, room).events, []);
+  const resumed = await p.execute(
+    "message.changes",
+    source.request(room, { since: "before-restart" }).input,
+    ctx,
+  );
+  const read = source.parse(resumed.data, room, { since: "before-restart" });
+  assert.deepEqual(read.cursor, { since: "next" });
+  assert.deepEqual(
+    read.events.map((event) => event.type),
+    ["sync.history_limited", "message.received"],
+  );
+  assert.equal(read.events[1].sourceId, "$theirs");
+  assert.equal(
+    calls.at(-1).endpoint.searchParams.get("since"),
+    "before-restart",
+  );
+  assert.deepEqual(
+    JSON.parse(calls.at(-1).endpoint.searchParams.get("filter")).room.rooms,
+    [room],
+  );
 });
 
 test("Matrix uses a verified Matrix device and live room membership and keeps carrier delivery separate", async () => {

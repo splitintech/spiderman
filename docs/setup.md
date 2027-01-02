@@ -4,6 +4,8 @@
 
 Build with `npm ci && npm run build`. Initialize with `node packages/cli/dist/index.js init`. Run `serve` and `worker` against the same `--db` path/profile. The server binds to `127.0.0.1:8787` by default. Local CLI commands retrieve the API token from the OS credential store; the developer console also accepts a token supplied by your operator. Tokens are never stored in browser storage.
 
+The v0.1.0-alpha.3 CLI, MCP and SDK are distributed as development source. If you have development archives, install the specific `.tgz` with `npm install /path/to/archive.tgz` in a fresh project. Use the installed `spiderman` binary for the same `init`, `serve`, `worker` and `mcp` commands. Install the Python wheel with `python -m pip install --no-index /path/to/splitin_spiderman-0.1.0a3-py3-none-any.whl`. Registry availability is tracked in [the readiness plan](plans/2026-12-30-functional-readiness-implementation.md).
+
 `connect` reads JSON from standard input: `{ "provider": "gmail", "credentials": { ... }, "resources": [] }`. Protect credential files and remove temporary files immediately. Native Gmail/Microsoft account passwords are not supported; use OAuth access/refresh grants. The preview IMAP adapter is for explicitly allowlisted non-Google/non-Microsoft servers.
 
 ## Hosted
@@ -20,6 +22,7 @@ Operator allowlists:
 - `SPIDERMAN_MAIL_HOSTS`: exact approved IMAP/SMTP hostnames. Ports are implicit TLS 993/465 in this preview.
 - `SPIDERMAN_ANSWER_ORIGINS`: exact HTTPS origins for Plivo answer documents.
 - `SPIDERMAN_META_VERSION`: explicit supported Meta Graph API version; the business adapter stays unregistered without it.
+- `SPIDERMAN_DISABLED_PROVIDERS`: comma-separated provider IDs. Apply the same list to API, worker and local stdio profiles during maintenance.
 
 Device helpers, Matrix homeserver/AGPL bridge installation and provider webhook ingress are separate prerequisites. Authenticated outbound Mac/Android enrollment is pending. Keep those routes disabled until the deployment and device have been qualified.
 

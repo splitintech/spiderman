@@ -3,9 +3,11 @@ import { businessMedia, businessMediaOperations } from "./business-media.js";
 import { ConnectorError, type Operation } from "@splitin/spiderman-contracts";
 import type { Provider, ProviderContext } from "@splitin/spiderman-core";
 import {
+  binary,
   json,
   required,
   localEndpoint,
+  stagedMediaBytes,
   type Http,
 } from "@splitin/spiderman-provider-kit";
 const address = z.string().min(1).max(300),
@@ -134,11 +136,47 @@ export class MatrixMessagesProvider implements Provider {
           .strict(),
       },
       {
+        ...send,
+        name: "message.media",
+        scopes: ["messages.media"],
+        resourceKeys: ["recipient"],
+        explicitResource: true,
+        requiresReview: true,
+        stagingKeys: ["contentBase64"],
+        input: z
+          .object({
+            recipient: address,
+            transport: z.enum(["rcs", "mms"]),
+            filename: z.string().regex(/^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,119}$/),
+            contentType: z.enum([
+              "image/png",
+              "image/jpeg",
+              "video/mp4",
+              "audio/mpeg",
+            ]),
+            contentBase64: z.string().min(4).max(8_000_000),
+          })
+          .strict(),
+      },
+      {
         name: "message.history",
         risk: "read" as const,
         scopes: ["messages"],
         input: z.object({ roomId: address, from: address.optional() }).strict(),
         resourceKeys: ["roomId"],
+      },
+      {
+        name: "message.changes",
+        risk: "read" as const,
+        scopes: ["messages"],
+        resourceKeys: ["roomId"],
+        explicitResource: true,
+        input: z
+          .object({
+            roomId: address,
+            since: z.string().min(1).max(5000).optional(),
+          })
+          .strict(),
       },
     ],
   };
@@ -181,7 +219,13 @@ export class MatrixMessagesProvider implements Provider {
         who.user_id,
       );
     }
-    return { accountId: who.user_id, scopes: ["messages"] };
+    return {
+      accountId: who.user_id,
+      scopes: [
+        "messages",
+        ...(c.mediaEnabled === true ? ["messages.media"] : []),
+      ],
+    };
   }
 
   private async requireMembership(
@@ -211,7 +255,7 @@ export class MatrixMessagesProvider implements Provider {
     if (!spec) throw new ConnectorError("operation_unavailable");
     const a = spec.input.parse(raw) as any,
       origin = localEndpoint(ctx.credentials, this.origins);
-    const room = name === "message.history" ? a.roomId : a.recipient;
+    const room = a.roomId ?? a.recipient;
     // The recorded Google Messages transport is checked before any Matrix call.
     const bindings = ctx.credentials.rooms as
         Record<string, { transport: string; owner: string }> | undefined,
@@ -219,7 +263,7 @@ export class MatrixMessagesProvider implements Provider {
     if (
       !binding ||
       binding.owner !== ctx.connection.accountId ||
-      (name === "message.send" && binding.transport !== a.transport)
+      (a.transport !== undefined && binding.transport !== a.transport)
     )
       throw new ConnectorError("bridge_transport_unverified");
     const token = required(ctx.credentials, "accessToken"),
@@ -258,6 +302,81 @@ export class MatrixMessagesProvider implements Provider {
       );
       return { data };
     }
+    if (name === "message.changes") {
+      const query = new URLSearchParams({
+        timeout: "0",
+        filter: JSON.stringify({
+          presence: { types: [] },
+          room: {
+            rooms: [room],
+            timeline: { types: ["m.room.message"], limit: 100 },
+            state: { types: [] },
+            ephemeral: { types: [] },
+            account_data: { types: [] },
+          },
+        }),
+      });
+      if (a.since) query.set("since", a.since);
+      const data = await json(
+        this.http,
+        origin + "/_matrix/client/v3/sync?" + query,
+        "GET",
+        token,
+        undefined,
+        ctx.signal,
+      );
+      return {
+        data: {
+          nextBatch: data.next_batch,
+          roomOwner: ctx.connection.accountId,
+          timeline: data.rooms?.join?.[room]?.timeline,
+        },
+      };
+    }
+    let content: Record<string, unknown> = { msgtype: "m.text", body: a.text };
+    if (name === "message.media") {
+      if (ctx.credentials.mediaEnabled !== true)
+        throw new ConnectorError("matrix_media_not_enabled");
+      const bytes = stagedMediaBytes(a.contentBase64);
+      const uploaded = await binary(
+        this.http,
+        origin +
+          "/_matrix/media/v3/upload?filename=" +
+          encodeURIComponent(a.filename),
+        {
+          method: "POST",
+          headers: {
+            Authorization: "Bearer " + token,
+            "Content-Type": a.contentType,
+          },
+          body: new Uint8Array(bytes),
+          signal: ctx.signal,
+          maxBytes: 50000,
+        },
+      );
+      let uri: unknown;
+      try {
+        uri = JSON.parse(uploaded.bytes.toString("utf8")).content_uri;
+      } catch {}
+      const matrixServer = ctx.connection.accountId.slice(
+        ctx.connection.accountId.indexOf(":") + 1,
+      );
+      const prefix = "mxc://" + matrixServer + "/";
+      if (
+        typeof uri !== "string" ||
+        !uri.startsWith(prefix) ||
+        !/^[A-Za-z0-9_-]{1,250}$/.test(uri.slice(prefix.length))
+      )
+        throw new ConnectorError("matrix_media_receipt_invalid", true);
+      await ctx.checkpoint?.({ matrixMediaUri: uri });
+      const mediaType = String(a.contentType).split("/")[0];
+      content = {
+        msgtype: "m." + mediaType,
+        body: a.filename,
+        url: uri,
+        info: { mimetype: a.contentType, size: bytes.length },
+      };
+    }
     const data = await json(
       this.http,
       origin +
@@ -267,7 +386,7 @@ export class MatrixMessagesProvider implements Provider {
         ctx.actionId,
       "PUT",
       token,
-      { msgtype: "m.text", body: a.text },
+      content,
       ctx.signal,
     );
     if (!data.event_id)

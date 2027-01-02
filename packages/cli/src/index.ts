@@ -29,6 +29,7 @@ import {
   googleSyncSources,
   imapSyncSource,
   imessageSyncSource,
+  matrixSyncSource,
   outlookSyncSource,
   outlookReconciliationStrategy,
   imapReconciliationStrategy,
@@ -122,6 +123,7 @@ async function runtime(create = false) {
     outlookSyncSource(),
     imapSyncSource(),
     imessageSyncSource(),
+    matrixSyncSource(),
   ])
     sync.register(source);
   const reconciliation = new ReconciliationCoordinator(engine);

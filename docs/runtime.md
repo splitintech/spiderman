@@ -12,6 +12,8 @@ Operation defaults are resolved before input hashing. Human approval covers the 
 
 `GET /v1/doctor` checks owned credential availability and stored state. `doctor --probe` also verifies provider identity/scopes. A device that has not been probed is reported that way. `/live` reports process liveness; `/health` probes storage. `SPIDERMAN_REQUIRE_WORKER=true` additionally requires a recent worker heartbeat. `/v1/health` requires authentication.
 
+To suspend a connector, stop its workers and start the API, workers and stdio runtimes with its provider ID in `SPIDERMAN_DISABLED_PROVIDERS`. Discovery marks it unavailable and workers leave its queued actions in place. Existing receipts stay readable. Reconcile uncertain dispatches before removing it from the list. If a related polling schedule reaches its retry limit during the outage, resume that schedule explicitly after restoring the provider.
+
 ## OAuth
 
 Hosted browser authorization supports owner-bound, one-use browser state, PKCE, requested scope allowlists and incremental Google consent. An optional owned `connectionId` reconnects that identity. Provider identity is verified after token exchange.
@@ -39,17 +41,20 @@ Configure one schedule per account/source/resource using `sync create` and JSON 
 }
 ```
 
-Sources are `gmail.incoming`, `outlook.incoming`, `imap.incoming` `calendar.changes` and broad-authorized `drive.changes`. Gmail/Graph resource `inbox` selects the current connected mailbox. IMAP uses the actual folder path. Calendar uses an authorized calendar ID.
+Sources include `gmail.incoming`, `outlook.incoming`, `imap.incoming`, `calendar.changes`, `imessage.incoming` and broad-authorized `drive.changes`. Gmail and Graph use the `inbox` resource. IMAP uses the actual folder path. Calendar uses an authorized calendar ID. BlueBubbles polling uses a chat GUID explicitly selected on the connection. It stores each inbound message's GUID and timestamp and checks an overlapping recent window on later polls. Restart retains the cursor, and events deduplicate by the provider's message GUID.
+
+`android-messages.incoming` scopes Matrix synchronization to one explicitly selected room. It retains the Matrix cursor and deduplicates events by their original IDs. A limited timeline emits a gap with the history token. An owner can inspect the same room's authorized history starting there. Media commands require `mediaEnabled` and a selected RCS/MMS room and return a Matrix acceptance receipt. [Matrix Client-Server specification](https://spec.matrix.org/latest/client-server-api/).
 
 The worker persists each read command, cursor and event. Replayed events deduplicate by provider identity. Initial snapshots establish a cursor without copying personal history. Expired cursors produce an explicit gap event before a controlled bootstrap. Page budgets, backoff, pause/resume and blocked states bound recovery. A disconnected account cannot continue syncing.
 
-These are provider change feeds. They do not implement a SplitIn booking mirror. Canonical linked booking mappings, conflict resolution and domain approval integration are still pending.
+Calendar recovery after an expired sync token emits a gap, loads the provider's replacement cursor across pages and publishes minimal event identity and revision evidence. Cancellation tombstones remain visible. The exported `CalendarBookingLinker` supports one stable Calendar binding per trusted host booking key. The host supplies the booking key, the selected calendar and the expected local revision. The broker requires human review for each outbound change. A provider ETag conflict leaves the event in place. The host can request an owned fresh read and record an explicit adoption decision. A SplitIn host must still wire its booking UI, trusted human controls, booking state updates and production Calendar grant to that interface.
 
 ## Verified webhook ingress
 
 Set `SPIDERMAN_WEBHOOK_ORIGIN` to the exact public HTTPS origin and create a route through the human-only `/v1/webhooks` API. Callback ownership comes from the stored route, never callback fields.
 
 - WhatsApp business verifies Meta's raw-body HMAC, account phone-number ID and setup challenge token.
+- RCS Business verifies the enrollment challenge and authenticated delivery payload before linking an event to its original action.
 - Gmail verifies Google-signed push OIDC audience, service email and mailbox identity.
 - Calendar verifies channel token, ID and bound resource ID.
 - Outlook verifies the configured subscription ID and client state. Rich encrypted notifications are not supported.
@@ -94,7 +99,7 @@ Cancellation stops future workflow steps and pending commands; it does not erase
 
 ## Provider details
 
-Gmail structured composition uses the reusable MIT MIME module, with Unicode headers, text/HTML alternatives, bounded attachments, replies, forwards and editable drafts. Raw MIME sends must match the approved recipient list and primary account sender. Gmail sender-alias discovery remains pending.
+Gmail structured composition uses the reusable MIT MIME module, with Unicode headers, text/HTML alternatives, bounded attachments, replies, forwards and editable drafts. Raw MIME sends must match the approved recipient list and primary account sender. Structured messages can use an explicitly reviewed alias that Google reports as accepted for the connected account.
 
 IMAP exposes folders/capabilities, bounded attachments, cursor polling, drafts, flags and moves. UID validity is required for UID-based mutations. Known Google/Microsoft hosts require the native OAuth connector. Custom servers may use `authType: "oauth2"`, `username` and a broker-supplied `accessToken`; optional `expiresAt` is an epoch-millisecond expiry. Tokens are not refreshed by an arbitrary endpoint supplied in credentials. Rotate through owner-authorized reconnect or a trusted credential broker. Native Google/Microsoft hosts still require their direct OAuth connectors. The TLS/authentication mapping follows [ImapFlow](https://imapflow.com/docs/api/imapflow-client/) and [Nodemailer](https://nodemailer.com/smtp/oauth2). Sent reconciliation requires an identified Sent folder and exact action Message-ID, sender and recipient evidence. It never repeats SMTP and proves a recorded Sent copy, not recipient delivery. Servers which do not store sent mail can leave the outcome inconclusive. Broader server qualification remains open.
 
@@ -102,11 +107,11 @@ Graph sends require `Mail.Send` and `Mail.ReadWrite`: a draft is created under a
 
 Drive supports bounded binary download, supported exports, multipart upload, folder listing and conditional moves. Exact resource policies do not infer arbitrary folder descendants or replace provider authorization.
 
-Sheets supports discovery, workbook/sheet creation, bounded structural batches, range reads/writes, append and supported export. Overwrites require expected values and explicit acknowledgment that the preflight comparison is not an atomic compare-and-swap. A detected mismatch blocks the write. Strong concurrency guarantees are not claimed.
+Sheets supports discovery, workbook and sheet creation, bounded structural batches, range reads, writes, append and export. Read an overwrite's exact range using `valueRenderOption: "FORMULA"` and supply that result as `expectedValues`. A detected mismatch ends the action and a fresh proposal requires review. Every overwrite needs explicit human approval and acknowledgment of the remaining race between the final comparison and the write.
 
 Calendar validates all-day dates, offset timestamps, IANA zones and recurrence requirements. Event updates/deletion use provider preconditions. Recurrence instance reads and cancellation change events are distinct.
 
-Plivo verifies a configured caller number under the account and defaults destination prefixes to North American Numbering Plan `+1`. Explicitly configured prefixes, call duration and per-account budgets constrain dispatch. Playback and transfer URLs require operator allowlists. Recording capabilities are absent unless the connection explicitly enables them; recording start requires consent and destructive-action approval. Automatic transcription is not implemented.
+Plivo verifies a configured caller number under the account and defaults destination prefixes to North American Numbering Plan `+1`. Explicitly configured prefixes, call duration and per-account budgets constrain dispatch. Playback and transfer URLs require operator allowlists. Recording start requires explicit opt-in, consent and approval. `call.transcribe` requires a separately enabled transcription setting, selected call, verified recording identity, consent and human approval. `call.transcription` reads the provider result for the matching recording. [Plivo recording and transcription API](https://docs.plivo.com/docs/voice/api/recordings).
 
 Personal WhatsApp still requires a supplied session: there is no pinned Baileys helper or automatic pairing in this source. Mac/Android outbound device helpers, strong enrollment and migration of the legacy spool remain pending. SMS/MMS are not relabeled as RCS.
 
@@ -114,4 +119,4 @@ Personal WhatsApp still requires a supplied session: there is no pinned Baileys 
 
 OpenAPI and the Python API/model modules are generated from the contracts package. A compatibility check retains the prior v1 request shapes/routes and verifies every local OpenAPI reference. Provider operation changes within this alpha include stronger explicit send/trash/concurrency requirements; inspect current capability input schemas before calling.
 
-Each generated npm archive bundles its internal MIT Spiderman module closure and declares public external dependencies. Install smoke tests use fresh projects for each archive. A separate cross-package install test verifies that authorization and error identity survive multiple installed module copies. Archive inspection checks allowed contents, notices, digests and private-file/secret signatures. Registry publication and hosted/device qualification remain separate release gates.
+Each generated npm archive bundles its internal MIT Spiderman module closure and declares public external dependencies. Build the wheel with `python3 -m pip wheel --no-deps ./python --wheel-dir artifacts/python` before `npm run test:install`. The smoke test uses a fresh project for each archive, launches the packaged CLI against a separate API and worker, and imports the Python SDK from an isolated wheel installation. A separate cross-package install test verifies authorization and error identity across installed module copies. Archive inspection checks allowed contents, notices and digests. Registry publication and hosted acceptance remain release gates.

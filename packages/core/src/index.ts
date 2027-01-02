@@ -557,10 +557,16 @@ export class Engine {
           : [],
     };
   }
-  async submit(owner: string, raw: ActionRequest): Promise<ActionReceipt> {
+  async submit(
+    owner: string,
+    raw: ActionRequest,
+    control?: { requireHumanApproval?: true; connectionRevision?: number },
+  ): Promise<ActionReceipt> {
     const request = actionRequestSchema.parse(raw),
       c = await this.connection(owner, request.connectionId),
       op = this.authorize(c, request.operation, request.input);
+    if (control?.connectionRevision !== undefined)
+      must(c.revision === control.connectionRevision, "connection_changed");
     request.input = actionRequestSchema.shape.input.parse(
       op.input.parse(request.input),
     );
@@ -602,7 +608,11 @@ export class Engine {
       );
       let policyId: string | undefined;
       let allowed = op.risk === "read" || op.risk === "draft";
-      if (op.risk === "write" && !op.requiresReview)
+      if (
+        op.risk === "write" &&
+        !op.requiresReview &&
+        !control?.requireHumanApproval
+      )
         for (const policy of await tx.list<Policy>("policy", owner)) {
           if (
             policy.connectionId !== c.id ||
@@ -772,6 +782,7 @@ export class Engine {
         "policy",
         "cursor",
         "sync",
+        "calendar-booking-link",
         "subscription",
         "voice",
         "oauth",

@@ -5,6 +5,78 @@ import { Engine } from "@splitin/spiderman-core";
 import { SqliteStore } from "@splitin/spiderman-store-sqlite";
 import { EncryptedVault } from "@splitin/spiderman-vault";
 import { PlivoProvider } from "@splitin/spiderman-providers";
+
+test("Plivo transcription needs separate opt-in, exact recording evidence and reviewed consent", async () => {
+  const callId = "6370dd0d-e8d1-40d3-bb3b-b37ed2870201";
+  const recordingId = "6370dd0d-e8d1-40d3-bb3b-b37ed2870202";
+  let verifiedCall = callId;
+  const calls = [];
+  const provider = new PlivoProvider([], async (url, init) => {
+    const path = new URL(url).pathname;
+    calls.push({ path, method: init.method, query: new URL(url).search });
+    if (path.includes("/Recording/"))
+      return Response.json({
+        call_uuid: verifiedCall,
+        recording_id: recordingId,
+      });
+    if (init.method === "POST")
+      return Response.json({
+        api_id: "transcription-request",
+        recording_id: recordingId,
+      });
+    return Response.json({
+      recording_id: recordingId,
+      transcript: "consented fixture audio",
+    });
+  });
+  const credentials = {
+    authId: "Fixture",
+    authToken: "synthetic",
+    recordingEnabled: true,
+    transcriptionEnabled: true,
+  };
+  const ctx = { credentials, connection: { accountId: "Fixture" } };
+  await assert.rejects(
+    provider.execute(
+      "call.transcribe",
+      { callId, recordingId, consent: false },
+      ctx,
+    ),
+  );
+  await assert.rejects(
+    provider.execute(
+      "call.transcription",
+      { callId, recordingId },
+      { ...ctx, credentials: { ...credentials, transcriptionEnabled: false } },
+    ),
+    /transcription_not_enabled/,
+  );
+  verifiedCall = "6370dd0d-e8d1-40d3-bb3b-b37ed2870203";
+  await assert.rejects(
+    provider.execute(
+      "call.transcribe",
+      { callId, recordingId, consent: true },
+      ctx,
+    ),
+    /recording_identity_unverified/,
+  );
+  assert.equal(calls.filter(({ method }) => method === "POST").length, 0);
+  verifiedCall = callId;
+  const submitted = await provider.execute(
+    "call.transcribe",
+    { callId, recordingId, consent: true },
+    ctx,
+  );
+  const read = await provider.execute(
+    "call.transcription",
+    { callId, recordingId, type: "diarized" },
+    ctx,
+  );
+  assert.equal(submitted.providerId, recordingId);
+  assert.equal(submitted.data.status, "submitted");
+  assert.equal(read.data.result.transcript, "consented fixture audio");
+  assert.equal(calls.at(-1).query, "?type=diarized");
+});
 import { WebhookIngress } from "@splitin/spiderman-server";
 const callId = "11111111-1111-4111-8111-111111111111";
 test("phone connection verifies owned caller identity and call actions constrain audio, destinations and recording", async () => {

@@ -59,6 +59,34 @@ export class PlivoProvider implements Provider {
         input: z.object({ recordingId: uuid }).strict(),
       },
       {
+        name: "call.transcribe",
+        risk: "write",
+        scopes: ["calls.transcribe"],
+        input: z
+          .object({ callId: uuid, recordingId: uuid, consent: z.literal(true) })
+          .strict(),
+        resourceKeys: ["callId"],
+        explicitResource: true,
+        requiresReview: true,
+      },
+      {
+        name: "call.transcription",
+        risk: "read",
+        scopes: ["calls.transcribe"],
+        input: z
+          .object({
+            callId: uuid,
+            recordingId: uuid,
+            type: z
+              .enum(["transcription", "raw", "diarized"])
+              .default("transcription"),
+          })
+          .strict(),
+        resourceKeys: ["callId"],
+        explicitResource: true,
+        stagedResult: true,
+      },
+      {
         name: "call.create",
         risk: "write",
         scopes: ["calls"],
@@ -125,6 +153,9 @@ export class PlivoProvider implements Provider {
       scopes: [
         "calls",
         ...(c.recordingEnabled === true ? ["calls.record"] : []),
+        ...(c.recordingEnabled === true && c.transcriptionEnabled === true
+          ? ["calls.transcribe"]
+          : []),
       ],
     };
   }
@@ -202,6 +233,31 @@ export class PlivoProvider implements Provider {
       };
     } else if (name === "call.recording") {
       path = "Recording/" + a.recordingId + "/";
+    } else if (name === "call.transcribe" || name === "call.transcription") {
+      if (
+        ctx.credentials.recordingEnabled !== true ||
+        ctx.credentials.transcriptionEnabled !== true
+      )
+        throw new ConnectorError("transcription_not_enabled");
+      const recording = await json(
+        this.http,
+        base + "Recording/" + a.recordingId + "/",
+        "GET",
+        undefined,
+        undefined,
+        ctx.signal,
+        headers,
+      );
+      if (
+        recording.recording_id !== a.recordingId ||
+        recording.call_uuid !== a.callId
+      )
+        throw new ConnectorError("recording_identity_unverified");
+      path = "Transcription/" + a.recordingId + "/";
+      if (name === "call.transcribe") {
+        method = "POST";
+        body = {};
+      } else path += "?type=" + a.type;
     } else {
       path += a.callId + "/";
       if (name === "call.hangup") method = "DELETE";
@@ -267,6 +323,34 @@ export class PlivoProvider implements Provider {
       typeof data.api_id !== "string"
     )
       throw new ConnectorError("call_receipt_missing", true);
+    if (name === "call.transcribe") {
+      if (
+        typeof data.api_id !== "string" ||
+        (data.recording_id !== undefined && data.recording_id !== a.recordingId)
+      )
+        throw new ConnectorError("transcription_receipt_unverified", true);
+      return {
+        providerId: a.recordingId,
+        data: {
+          apiId: data.api_id,
+          recordingId: a.recordingId,
+          status: "submitted",
+        },
+      };
+    }
+    if (name === "call.transcription") {
+      if (
+        typeof data !== "object" ||
+        !data ||
+        Array.isArray(data) ||
+        (data.recording_id !== undefined && data.recording_id !== a.recordingId)
+      )
+        throw new ConnectorError("transcription_receipt_unverified");
+      return {
+        providerId: a.recordingId,
+        data: { recordingId: a.recordingId, result: data },
+      };
+    }
     return {
       providerId:
         (name === "call.create" ? data.request_uuid : undefined) ??
