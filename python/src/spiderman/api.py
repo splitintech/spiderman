@@ -63,6 +63,9 @@ class GeneratedAPI:
         if resources is not None: body["resources"] = resources
         return self.request("/v1/connections", "POST", body)
 
+    def import_imessage_spool(self, connection_id, action_id):
+        return self.request("/v1/connections/" + quote(str(connection_id), safe="") + "/imessage/spool/" + quote(str(action_id), safe="") + "", "POST", None)
+
     def reconnect(self, connection_id, credentials, resources=None, expected_revision=None):
         body = {"credentials": credentials}
         if resources is not None: body["resources"] = resources
@@ -199,7 +202,7 @@ class GeneratedAPI:
     def webhooks(self):
         return self.request("/v1/webhooks", "GET", None)
 
-    def create_webhook(self, connection_id, secret=None, expires_at=None, audience=None, service_email=None, subscription_id=None, resource_id=None, inbound_wait_seconds=None):
+    def create_webhook(self, connection_id, secret=None, expires_at=None, audience=None, service_email=None, subscription_id=None, resource_id=None, inbound_routing=None, inbound_wait_seconds=None):
         body = {"connectionId": connection_id}
         if secret is not None: body["secret"] = secret
         if expires_at is not None: body["expiresAt"] = expires_at
@@ -207,6 +210,7 @@ class GeneratedAPI:
         if service_email is not None: body["serviceEmail"] = service_email
         if subscription_id is not None: body["subscriptionId"] = subscription_id
         if resource_id is not None: body["resourceId"] = resource_id
+        if inbound_routing is not None: body["inboundRouting"] = inbound_routing
         if inbound_wait_seconds is not None: body["inboundWaitSeconds"] = inbound_wait_seconds
         return self.request("/v1/webhooks", "POST", body)
 

@@ -43,6 +43,7 @@ class _WebhookInputOptional(TypedDict, total=False):
     serviceEmail: str
     subscriptionId: str
     resourceId: str
+    inboundRouting: dict[str, Any]
     inboundWaitSeconds: int
 
 class WebhookInput(_WebhookInputOptional):

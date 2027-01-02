@@ -435,6 +435,12 @@ export type OAuthCompleteInput = z.infer<typeof oauthCompleteInputSchema>;
 export const reconcileInputSchema = z
   .object({ resource: z.string().min(1).max(1000).optional() })
   .strict();
+export const inboundRouteSchema = z.object({
+  number: z.string().regex(/^\+[1-9]\d{7,14}$/),
+  greeting: z.string().min(1).max(320).regex(/^[^\u0000-\u001f\u007f]*$/).optional(),
+  answerUrl: z.url().max(2048).optional(),
+}).strict().refine((route) => Boolean(route.greeting || route.answerUrl));
+export type InboundRoute = z.infer<typeof inboundRouteSchema>;
 export const webhookInputSchema = z
   .object({
     connectionId: z.string().uuid(),
@@ -444,6 +450,7 @@ export const webhookInputSchema = z
     serviceEmail: z.email().optional(),
     subscriptionId: z.string().min(1).max(1000).optional(),
     resourceId: z.string().min(1).max(1000).optional(),
+    inboundRouting: inboundRouteSchema.optional(),
     inboundWaitSeconds: z.number().int().min(0).max(30).optional(),
   })
   .strict();

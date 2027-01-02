@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { createApp } from "@splitin/spiderman-server";
 import { Engine, SyncCoordinator } from "@splitin/spiderman-core";
 import {
   IMessageProvider,
@@ -70,7 +71,26 @@ test("BlueBubbles sync binds an explicitly selected chat and deduplicates after 
     assert.equal(requests[0].sort, "DESC");
     assert.equal(requests[0].chatGuid, chatGuid);
     rows.push(
-      { guid: "inbound", dateCreated: 2000, isFromMe: false },
+      {
+        guid: "inbound",
+        dateCreated: 2000,
+        isFromMe: false,
+        text: "A reviewed fixture",
+        handle: {
+          address: "person@example.test",
+          service: "iMessage",
+          rowId: 8,
+        },
+        attachments: [
+          {
+            guid: "att",
+            mimeType: "image/png",
+            transferName: "drawing.png",
+            totalBytes: 25,
+            filename: "/private/fixture",
+          },
+        ],
+      },
       { guid: "outbound", dateCreated: 2001, isFromMe: true },
     );
     now += 30000;
@@ -82,6 +102,24 @@ test("BlueBubbles sync binds an explicitly selected chat and deduplicates after 
       (await engine.events("alice")).map(({ sourceId }) => sourceId),
       ["inbound"],
     );
+    const content = await engine.eventContent(
+      "alice",
+      (await engine.events("alice"))[0].id,
+    );
+    assert.equal(content.text, "A reviewed fixture");
+    assert.deepEqual(content.handle, {
+      address: "person@example.test",
+      service: "iMessage",
+    });
+    assert.deepEqual(content.attachments, [
+      {
+        guid: "att",
+        mimeType: "image/png",
+        transferName: "drawing.png",
+        totalBytes: 25,
+      },
+    ]);
+    assert.deepEqual(requests[1].with, ["handle", "chats", "attachments"]);
     assert.deepEqual(await engine.events("bob"), []);
   } finally {
     await store.close();
@@ -252,4 +290,107 @@ test("Matrix uses a verified Matrix device and live room membership and keeps ca
     /matrix_room_not_joined/,
   );
   assert.equal(requests.filter(({ method }) => method === "PUT").length, 1);
+});
+
+test("a bound Mac can move between enrolled relays and import only provider-confirmed incoming spool IDs", async () => {
+  const next = "https://replacement.example.test",
+    chat = "iMessage;+;owners",
+    store = new SqliteStore(":memory:");
+  let apple = "Owner@example.test";
+  const adapter = new IMessageProvider([origin, next], async (url) => {
+    const endpoint = new URL(url);
+    if (endpoint.pathname === "/api/v1/server/info")
+      return Response.json({
+        data: {
+          computer_id: "test-mac",
+          detected_imessage: apple,
+          server_version: "1.9.12",
+        },
+      });
+    const id = endpoint.pathname.split("/").pop();
+    if (id === "gone") return new Response(null, { status: 404 });
+    assert.equal(endpoint.searchParams.get("with"), "chats,attachments");
+    return Response.json({
+      data: {
+        guid: id,
+        dateCreated: 10,
+        isFromMe: id === "sent",
+        chats: [{ guid: id === "other" ? "iMessage;-;elsewhere" : chat }],
+        text: "Offline fixture",
+        filePath: "/private/fixture",
+      },
+    });
+  });
+  const engine = new Engine(
+    store,
+    new EncryptedVault(store, Buffer.alloc(32, 9)),
+  ).register(adapter);
+  const credentials = {
+    endpoint: origin,
+    password: "fixture",
+    deviceBinding: { computerId: "test-mac", account: "owner@example.test" },
+  };
+  try {
+    const c = await engine.connect("owner", "imessage", credentials, [chat]);
+    assert.ok(c.accountId.startsWith("bluebubbles:"));
+    const app = createApp(engine, {
+      authenticate: async (token) =>
+        token === "agent" ? { owner: "owner", kind: "agent" } : token,
+    });
+    const importAction = (id, token = "owner") =>
+      app.request("/v1/connections/" + c.id + "/imessage/spool/" + id, {
+        method: "POST",
+        headers: { Authorization: "Bearer " + token },
+      });
+    const spool = async (ids, key) => {
+      const a = await engine.submit("owner", {
+        connectionId: c.id,
+        operation: "message.spool",
+        input: { chatGuid: chat, messageIds: ids },
+        idempotencyKey: key,
+      });
+      await engine.runOnce();
+      return engine.action("owner", a.id);
+    };
+    const first = await spool(["old", "old", "gone"], "spool-offline-one");
+    assert.equal(first.state, "succeeded");
+    assert.equal((await importAction(first.id, "agent")).status, 403);
+    assert.equal((await importAction(first.id, "different")).status, 404);
+    const result = await (await importAction(first.id)).json();
+    assert.equal(result.eventIds.length, 1);
+    assert.deepEqual(result.missingIds, ["gone"]);
+    assert.deepEqual(await (await importAction(first.id)).json(), result);
+    assert.deepEqual(await engine.eventContent("owner", result.eventIds[0]), {
+      guid: "old",
+      dateCreated: 10,
+      isFromMe: false,
+      text: "Offline fixture",
+      chatGuid: chat,
+    });
+    for (const id of ["other", "sent"])
+      assert.equal((await spool([id], "rejected-" + id)).state, "failed");
+    const moved = await engine.reconnect(
+      "owner",
+      c.id,
+      { ...credentials, endpoint: next },
+      [chat],
+      c.revision,
+    );
+    assert.equal(moved.accountId, c.accountId);
+    assert.equal((await importAction(first.id)).status, 409);
+    const after = await spool(["old"], "spool-after-move");
+    assert.deepEqual(
+      (await (await importAction(after.id)).json()).eventIds,
+      result.eventIds,
+    );
+    assert.equal((await engine.events("owner")).length, 1);
+    apple = "wrong@example.test";
+    assert.equal((await spool(["old"], "account-changed")).state, "failed");
+    await assert.rejects(
+      engine.reconnect("owner", c.id, credentials, [chat], moved.revision),
+      /relay_device_account_mismatch/,
+    );
+  } finally {
+    await store.close();
+  }
 });

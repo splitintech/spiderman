@@ -72,6 +72,11 @@ export const apiOperations: ApiOperation[] = [
     status: 201,
   },
   {
+    name: "import_imessage_spool",
+    method: "POST",
+    path: "/v1/connections/{connection_id}/imessage/spool/{action_id}",
+  },
+  {
     name: "reconnect",
     method: "POST",
     path: "/v1/connections/{connection_id}/reconnect",

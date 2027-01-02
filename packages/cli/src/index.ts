@@ -272,6 +272,7 @@ async function main() {
       subscriptions,
       requireWorker: process.env.SPIDERMAN_REQUIRE_WORKER === "true",
       webhookOrigin: process.env.SPIDERMAN_WEBHOOK_ORIGIN,
+      answerOrigins: (process.env.SPIDERMAN_ANSWER_ORIGINS ?? "").split(",").filter(Boolean),
       allowedOrigins: process.env.SPIDERMAN_ALLOWED_ORIGINS?.split(",") ?? [
         "http://127.0.0.1:" + port,
       ],
@@ -403,6 +404,10 @@ async function main() {
           ),
         );
       } else output(await sdk.subscriptions());
+      break;
+    case "imessage-spool":
+      if (!id || !args[1]) throw Error("connection_and_action_required");
+      output(await sdk.importIMessageSpool(id, args[1]));
       break;
     case "reconnect": {
       if (!id) throw Error("connection_id_required");

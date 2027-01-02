@@ -63,6 +63,9 @@ export class SpidermanClient {
       resources,
     });
   }
+  importIMessageSpool(connectionId: string, actionId: string) {
+    return this.request("/v1/connections/" + encodeURIComponent(connectionId) + "/imessage/spool/" + encodeURIComponent(actionId), "POST");
+  }
   disconnect(id: string) {
     return this.request("/v1/connections/" + encodeURIComponent(id), "DELETE");
   }

@@ -10,6 +10,8 @@ import type { Hono } from "hono";
 import {
   ConnectorError,
   webhookInputSchema,
+  inboundRouteSchema,
+  type InboundRoute,
   webhookBindingSchema,
 } from "@splitin/spiderman-contracts";
 import {
@@ -34,6 +36,7 @@ interface Route {
   subscriptionId?: string;
   resourceId?: string;
   inboundWaitSeconds?: number;
+  inboundRouting?: InboundRoute;
 }
 const equal = (a: string, b: string) => {
   const x = Buffer.from(a),
@@ -60,7 +63,14 @@ const subscriptionChannelId = (row: Subscription) => {
 const googleKeys = createRemoteJWKSet(
   new URL("https://www.googleapis.com/oauth2/v3/certs"),
 );
+const xmlText = (s: string) => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+function allowedAnswer(value: string, origins: readonly string[]) {
+  const url = new URL(value);
+  if (url.protocol !== "https:" || url.username || url.password || url.hash || url.search || !origins.includes(url.origin))
+    throw new ConnectorError("call_answer_url_denied");
+}
 export interface WebhookOptions {
+  answerOrigins?: readonly string[];
   origin: string;
   sync?: SyncCoordinator;
   verifyGoogle?: (
@@ -106,6 +116,7 @@ export class WebhookIngress {
       subscriptionId?: string;
       resourceId?: string;
       inboundWaitSeconds?: number;
+      inboundRouting?: InboundRoute;
     },
   ) {
     if (
@@ -121,6 +132,7 @@ export class WebhookIngress {
             "subscriptionId",
             "resourceId",
             "inboundWaitSeconds",
+            "inboundRouting",
           ].includes(k),
       )
     )
@@ -189,6 +201,12 @@ export class WebhookIngress {
             c.credentialRef,
           )
         : undefined;
+    if (input.inboundRouting !== undefined) {
+      const route = inboundRouteSchema.parse(input.inboundRouting);
+      if (c.provider !== "plivo" || route.number !== credentials?.from)
+        throw new ConnectorError("inbound_number_mismatch");
+      if (route.answerUrl) allowedAnswer(route.answerUrl, this.options.answerOrigins ?? []);
+    }
     const id = randomUUID(),
       secret =
         c.provider === "plivo"
@@ -212,6 +230,7 @@ export class WebhookIngress {
       subscriptionId: input.subscriptionId,
       resourceId: input.resourceId,
       inboundWaitSeconds: input.inboundWaitSeconds,
+      inboundRouting: input.inboundRouting,
     };
     await this.engine.store.transaction((tx) =>
       tx.put("webhook-route", id, owner, row),
@@ -253,6 +272,8 @@ export class WebhookIngress {
       );
       if (connection.status !== "ready")
         throw new ConnectorError("connection_not_ready");
+      if (row.inboundRouting && row.connectionRevision !== connection.revision)
+        throw new ConnectorError("inbound_route_reenrollment_required");
       Object.assign(row, input);
       row.connectionRevision = connection.revision;
       await tx.put("webhook-route", id, owner, row);
@@ -520,16 +541,20 @@ export class WebhookIngress {
         "call." + status,
         Object.fromEntries(params),
       );
-      return params.get("Direction") === "inbound"
-        ? {
-            xml:
-              "<Response>" +
-              (row.inboundWaitSeconds
-                ? '<Wait length="' + row.inboundWaitSeconds + '"/>'
-                : "") +
-              "<Hangup/></Response>",
-          }
-        : { accepted: 1 };
+      const event = params.get("Event");
+      if (params.get("Direction") !== "inbound" || !["ringing", "in-progress"].includes(status) ||
+          (event && event !== "StartApp")) return { accepted: 1 };
+      const route = row.inboundRouting;
+      if (route && params.get("To")?.replace(/^\+/, "") !== route.number.slice(1))
+        return { xml: "<Response><Hangup/></Response>" };
+      const wait = row.inboundWaitSeconds ? '<Wait length="' + row.inboundWaitSeconds + '"/>' : "";
+      const speak = route?.greeting ? "<Speak>" + xmlText(route.greeting) + "</Speak>" : "";
+      let handoff = "<Hangup/>";
+      if (route?.answerUrl) {
+        allowedAnswer(route.answerUrl, this.options.answerOrigins ?? []);
+        handoff = '<Redirect method="POST">' + xmlText(route.answerUrl) + "</Redirect>";
+      }
+      return { xml: "<Response>" + speak + wait + handoff + "</Response>" };
     }
 
     if (row.provider === "google-calendar" || row.provider === "google-drive") {

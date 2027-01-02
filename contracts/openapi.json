@@ -1037,6 +1037,79 @@
         }
       }
     },
+    "/v1/connections/{connection_id}/imessage/spool/{action_id}": {
+      "post": {
+        "operationId": "import_imessage_spool",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "connection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "action_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Owned result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonValue"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Human control or origin required"
+          },
+          "404": {
+            "description": "Owned resource not found"
+          },
+          "409": {
+            "description": "Policy, capability, grant or state conflict"
+          },
+          "503": {
+            "description": "Service unavailable"
+          }
+        }
+      }
+    },
     "/v1/connections/{connection_id}/reconnect": {
       "post": {
         "operationId": "reconnect",
@@ -3923,6 +3996,30 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 1000
+          },
+          "inboundRouting": {
+            "type": "object",
+            "properties": {
+              "number": {
+                "type": "string",
+                "pattern": "^\\+[1-9]\\d{7,14}$"
+              },
+              "greeting": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 320,
+                "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+              },
+              "answerUrl": {
+                "type": "string",
+                "maxLength": 2048,
+                "format": "uri"
+              }
+            },
+            "required": [
+              "number"
+            ],
+            "additionalProperties": false
           },
           "inboundWaitSeconds": {
             "type": "integer",

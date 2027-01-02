@@ -170,6 +170,7 @@ test("Plivo V3 callbacks use the configured public URL and persist before bounde
       }),
       ingress = new WebhookIngress(engine, {
         origin: "https://calls.example.test",
+        answerOrigins: ["https://handoff.example.test"],
       }),
       route = await ingress.create("alice", {
         connectionId: c.id,
@@ -218,6 +219,59 @@ test("Plivo V3 callbacks use the configured public URL and persist before bounde
       ingress.receive(route.id, forged),
       /webhook_signature_invalid/,
     );
+    const configured = {
+      number: "+12125550100",
+      greeting: "Review <A> & B",
+      answerUrl: "https://handoff.example.test/approved",
+    };
+    for (const bad of [
+      { ...configured, number: "+12125550199" },
+      { ...configured, answerUrl: "https://unknown.example.test/handoff" },
+      { ...configured, answerUrl: "https://a:b@handoff.example.test/handoff" },
+      { ...configured, greeting: "line\ncontrol" },
+    ])
+      await assert.rejects(
+        ingress.create("alice", { connectionId: c.id, inboundRouting: bad }),
+      );
+    const routed = await ingress.create("alice", {
+      connectionId: c.id,
+      inboundRouting: configured,
+    });
+    const ring = async (adjust = {}) => {
+      const body = { ...values, ...adjust },
+        canonical = Object.keys(body)
+          .sort()
+          .map((k) => k + body[k])
+          .join("");
+      const signature = createHmac("sha256", secret)
+        .update(routed.url + "?" + canonical + "." + nonce)
+        .digest("base64");
+      return ingress.receive(
+        routed.id,
+        new Request(routed.url, {
+          method: "POST",
+          headers: {
+            "content-type": "application/x-www-form-urlencoded",
+            "x-plivo-signature-v3-nonce": nonce,
+            "x-plivo-signature-v3": signature,
+          },
+          body: new URLSearchParams(body),
+        }),
+      );
+    };
+    const answer = await ring();
+    assert.equal(
+      answer.xml,
+      '<Response><Speak>Review &lt;A&gt; &amp; B</Speak><Redirect method="POST">https://handoff.example.test/approved</Redirect></Response>',
+    );
+    assert.deepEqual(await ring(), answer);
+    assert.equal(
+      (await ring({ To: "+12125550199" })).xml,
+      "<Response><Hangup/></Response>",
+    );
+    assert.equal((await ring({ CallStatus: "completed" })).xml, undefined);
+    assert.equal((await ring({ Event: "Hangup" })).xml, undefined);
+    assert.equal((await ring({ Direction: "outbound" })).xml, undefined);
     assert.equal((await engine.events("bob")).length, 0);
   } finally {
     await store.close();

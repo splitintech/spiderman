@@ -2,17 +2,31 @@ import { z } from "zod";
 import { ConnectorError } from "@splitin/spiderman-contracts";
 import type { SyncSource } from "@splitin/spiderman-core";
 
-const messages = z.object({
-  data: z
+// Keep provider content needed by the owner without retaining device-local paths.
+export const relayMessage = z.object({
+  guid: z.string().min(1).max(1000),
+  dateCreated: z.number().int().nonnegative(),
+  isFromMe: z.boolean(),
+  text: z.string().max(100000).nullish(),
+  handle: z
+    .object({
+      address: z.string().max(512).nullish(),
+      service: z.string().max(80).nullish(),
+    })
+    .nullish(),
+  attachments: z
     .array(
       z.object({
         guid: z.string().min(1).max(1000),
-        dateCreated: z.number().int().nonnegative(),
-        isFromMe: z.boolean(),
+        mimeType: z.string().max(160).nullish(),
+        transferName: z.string().max(1000).nullish(),
+        totalBytes: z.number().int().nonnegative().nullish(),
       }),
     )
-    .max(100),
+    .max(100)
+    .nullish(),
 });
+const messages = z.object({ data: z.array(relayMessage).max(100) });
 
 /** Poll one explicitly enrolled chat and deduplicate the provider's stable message IDs. */
 export function imessageSyncSource(): SyncSource {
@@ -59,7 +73,7 @@ export function imessageSyncSource(): SyncSource {
           .map((message) => ({
             sourceId: message.guid,
             type: "message.received",
-            content: { chatGuid, ...message },
+            content: { ...message, chatGuid },
           })),
       };
     },

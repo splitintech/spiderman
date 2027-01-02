@@ -38,6 +38,7 @@ export interface ServerOptions {
   sync?: SyncCoordinator;
   voice?: VoiceCoordinator;
   webhookOrigin?: string;
+  answerOrigins?: readonly string[];
   reconciliation?: ReconciliationCoordinator;
   subscriptions?: SubscriptionCoordinator;
   requireWorker?: boolean;
@@ -247,6 +248,30 @@ export function createApp(engine: Engine, options: ServerOptions) {
       201,
     );
   });
+  app.post("/v1/connections/:id/imessage/spool/:actionId", async (c) => {
+    const owner = c.get("owner"), id = c.req.param("id");
+    const action = await engine.action(owner, c.req.param("actionId"));
+    const connection = await engine.connection(owner, id);
+    if (connection.provider !== "imessage" || connection.status !== "ready" ||
+        action.connectionId !== id || action.operation !== "message.spool" ||
+        action.connectionRevision !== connection.revision || action.state !== "succeeded")
+      throw new ConnectorError("spool_receipt_mismatch");
+    const result = await engine.result(owner, action.id) as {
+      chatGuid: string; messages: {guid: string; isFromMe: boolean}[]; missingIds: string[];
+    };
+    if (!connection.resources.includes(result.chatGuid)) throw new ConnectorError("explicit_chat_required");
+    const eventIds = [];
+    for (const message of result.messages) {
+      if (message.isFromMe !== false) throw new ConnectorError("spool_receipt_mismatch");
+      const event = await engine.ingest(owner, id, message.guid, "message.received", { ...message, chatGuid: result.chatGuid }, async (tx) => {
+        const current = await tx.get<import("@splitin/spiderman-contracts").Connection>("connection", id);
+        if (current?.owner !== owner || current.status !== "ready" || current.revision !== action.connectionRevision || !current.resources.includes(result.chatGuid))
+          throw new ConnectorError("connection_changed");
+      });
+      eventIds.push(event.id);
+    }
+    return c.json({ eventIds, missingIds: result.missingIds });
+  });
   app.post("/v1/connections/:id/reconnect", async (c) => {
     const body = reconnectInputSchema.parse(await c.req.json());
     return c.json(
@@ -349,6 +374,7 @@ export function createApp(engine: Engine, options: ServerOptions) {
       app,
       new WebhookIngress(engine, {
         origin: options.webhookOrigin,
+        answerOrigins: options.answerOrigins,
         sync: options.sync,
       }),
     );
