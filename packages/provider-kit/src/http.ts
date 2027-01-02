@@ -11,6 +11,7 @@ export async function json(
   headers: Record<string, string> = {},
 ): Promise<any> {
   await authorizeExternalRequest();
+  const nativeBody = body instanceof FormData || body instanceof Blob;
   let response: Response;
   try {
     response = await http(url, {
@@ -20,10 +21,10 @@ export async function json(
       headers: {
         Accept: "application/json",
         ...(token ? { Authorization: "Bearer " + token } : {}),
-        ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+        ...(body !== undefined && !nativeBody ? { "Content-Type": "application/json" } : {}),
         ...headers,
       },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: nativeBody ? body : body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
     throw new ConnectorError("provider_transport_failed", method !== "GET");

@@ -1,6 +1,16 @@
 import { authorizeExternalRequest } from "@splitin/spiderman-core";
 import { ConnectorError } from "@splitin/spiderman-contracts";
 import type { Http } from "./http.js";
+
+/** Decode a reviewed inline artifact without silently discarding malformed bytes. */
+export function stagedMediaBytes(value: string, maxBytes = 6_000_000) {
+  if (!value.length || value.length > 4 * Math.ceil(maxBytes / 3))
+    throw new ConnectorError("media_size_invalid");
+  const bytes = Buffer.from(value, "base64");
+  if (!bytes.length || bytes.length > maxBytes || bytes.toString("base64") !== value)
+    throw new ConnectorError("media_content_invalid");
+  return bytes;
+}
 /** Fixed, adapter-constructed URLs only. Never accepts an untrusted artifact URL. */
 export async function binary(
   http: Http,

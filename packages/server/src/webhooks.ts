@@ -14,6 +14,7 @@ import {
 } from "@splitin/spiderman-contracts";
 import {
   owned,
+  recordMessageDelivery,
   type Engine,
   type SyncCoordinator,
   type SubscriptionSource,
@@ -129,6 +130,7 @@ export class WebhookIngress {
       c.status !== "ready" ||
       ![
         "whatsapp-business",
+        "rcs-business",
         "gmail",
         "google-calendar",
         "google-drive",
@@ -453,6 +455,16 @@ export class WebhookIngress {
           )
             throw new ConnectorError("webhook_unavailable");
         },
+        async (tx) => {
+          if (type === "message.delivery" && content && typeof content === "object" &&
+              (row.provider === "whatsapp-business" || row.provider === "rcs-business")) {
+            const status = content as Record<string, unknown>;
+            const providerId = row.provider === "whatsapp-business" ? status.id : status.providerId;
+            const state = row.provider === "whatsapp-business" ? status.status : status.delivery;
+            if (typeof providerId === "string" && typeof state === "string")
+              await recordMessageDelivery(tx, row.owner, c.id, providerId, state, sourceId);
+          }
+        },
       );
     if (row.provider === "plivo") {
       if (
@@ -590,6 +602,44 @@ export class WebhookIngress {
               });
             }
           }
+      } else if (row.provider === "rcs-business") {
+        if (Object.hasOwn(body, "clientToken") || Object.hasOwn(body, "secret")) {
+          if (typeof body.clientToken !== "string" || !equal(body.clientToken, secret) ||
+              typeof body.secret !== "string" || !body.secret.length || body.secret.length > 1024)
+            throw new ConnectorError("webhook_challenge_invalid");
+          return { challenge: body.secret as string };
+        }
+        const encoded = body.message?.data;
+        if (typeof encoded !== "string" || !encoded.length)
+          throw new ConnectorError("webhook_payload_invalid");
+        const bytes = Buffer.from(encoded, "base64");
+        const expected = createHmac("sha512", secret).update(bytes).digest("base64");
+        if (!equal(request.headers.get("x-goog-signature") ?? "", expected))
+          throw new ConnectorError("webhook_signature_invalid");
+        let notice;
+        try { notice = JSON.parse(bytes.toString("utf8")); }
+        catch { throw new ConnectorError("webhook_payload_invalid"); }
+        if (!notice || typeof notice !== "object" || notice.agentId !== c.accountId.split("/").at(-1))
+          throw new ConnectorError("webhook_account_mismatch");
+        const { eventId, eventType, messageId, senderPhoneNumber } = notice;
+        const validId = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 512;
+        if (eventType === undefined) {
+          if (!validId(messageId) || typeof senderPhoneNumber !== "string" || !/^\+[1-9]\d{7,14}$/.test(senderPhoneNumber))
+            throw new ConnectorError("webhook_payload_invalid");
+          events.push({ sourceId: "rcs:message:" + messageId, type: "message.received", content: notice });
+        } else {
+          if (!validId(eventType) || (!validId(eventId) && !validId(messageId)))
+            throw new ConnectorError("webhook_payload_invalid");
+          const delivery = new Map([["DELIVERED", "delivered"], ["READ", "read"], ["TTL_EXPIRATION_REVOKED", "expired"]]).get(eventType);
+          if (delivery && !validId(messageId)) throw new ConnectorError("webhook_payload_invalid");
+          const providerId = validId(messageId) && typeof senderPhoneNumber === "string" && /^\+[1-9]\d{7,14}$/.test(senderPhoneNumber)
+            ? "phones/" + senderPhoneNumber + "/agentMessages/" + messageId : undefined;
+          events.push({
+            sourceId: "rcs:event:" + eventType + ":" + (validId(eventId) ? eventId : messageId),
+            type: delivery ? "message.delivery" : "message.event",
+            content: delivery ? { ...notice, delivery, providerId, transport: "rcs-business" } : notice,
+          });
+        }
       } else if (row.provider === "gmail") {
         const auth = request.headers.get("authorization") ?? "";
         if (!auth.startsWith("Bearer "))
@@ -696,6 +746,7 @@ export class WebhookIngress {
     for (const event of events)
       await persist(event.sourceId, event.type, event.content);
     if (this.options.sync) await this.options.sync.wake(row.owner, c.id);
+    if (row.provider === "rcs-business") return { accepted: events.length, status: 200 as const };
     return { accepted: events.length };
   }
 }
@@ -742,6 +793,6 @@ export function installWebhooks(
       ? c.body(result.xml!, 200, { "Content-Type": "application/xml" })
       : "challenge" in result
         ? c.text(result.challenge!)
-        : c.json(result, 202);
+        : c.json({ accepted: result.accepted }, "status" in result && result.status === 200 ? 200 : 202);
   });
 }

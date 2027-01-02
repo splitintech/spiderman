@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { businessMedia, businessMediaOperations } from "./business-media.js";
 import { ConnectorError, type Operation } from "@splitin/spiderman-contracts";
 import type { Provider, ProviderContext } from "@splitin/spiderman-core";
 import {
@@ -40,6 +41,7 @@ export class WhatsAppBusinessProvider implements Provider {
     transport: "whatsapp-business",
     qualification: "automated_only" as const,
     operations: [
+      ...businessMediaOperations,
       { ...send, input: businessText },
       { ...send, name: "message.media", input: media },
       {
@@ -81,6 +83,8 @@ export class WhatsAppBusinessProvider implements Provider {
   ) {
     const spec = this.manifest.operations.find((o) => o.name === name);
     if (!spec) throw new ConnectorError("operation_unavailable");
+    if (name.startsWith("media."))
+      return businessMedia(this.http, this.graphVersion, name, raw, ctx);
     const a = spec.input.parse(raw) as any;
     // Meta enforces the service window and approved templates; rejected sends stay failures.
     const body: Record<string, unknown> = { messaging_product: "whatsapp", to: a.recipient };

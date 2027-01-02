@@ -95,6 +95,32 @@ export function canonical(value: unknown): string {
 }
 export const digest = (value: unknown) =>
   createHash("sha256").update(canonical(value)).digest("hex");
+
+interface MessageDelivery {
+  id: string;
+  owner: string;
+  state: string;
+  eventId: string;
+}
+const deliveryRank = new Map([["sent", 1], ["failed", 2], ["expired", 2], ["delivered", 3], ["read", 4]]);
+const deliveryKey = (connectionId: string, providerId: string) => digest({connectionId, providerId});
+
+/** Only call this for a verified provider notification, in the event transaction. */
+export async function recordMessageDelivery(tx: Transaction, owner: string, connectionId: string,
+  providerId: string, state: string, sourceId: string) {
+  const rank = deliveryRank.get(state);
+  if (!rank || !providerId) return;
+  const id = deliveryKey(connectionId, providerId);
+  const previous = await tx.get<MessageDelivery>("message-delivery", id);
+  if (previous && (deliveryRank.get(previous.state) ?? 0) >= rank) return;
+  await tx.put("message-delivery", id, owner, {
+    id, owner, state, eventId: digest({ connectionId, sourceId }),
+  } satisfies MessageDelivery);
+}
+function withMessageDelivery(action: ActionReceipt, delivery?: MessageDelivery): ActionReceipt {
+  if (!delivery || delivery.owner !== action.owner) return action;
+  return { ...action, providerState: { ...action.providerState, delivery: delivery.state, deliveryEventId: delivery.eventId } };
+}
 export function owned<T extends { owner: string }>(
   value: T | undefined,
   owner: string,
@@ -742,6 +768,7 @@ export class Engine {
         "connection",
         "action",
         "event",
+        "message-delivery",
         "policy",
         "cursor",
         "sync",
@@ -867,9 +894,11 @@ export class Engine {
     for (const ref of content) await this.vault.delete(owner, ref);
   }
   async action(owner: string, id: string) {
-    return this.store.transaction(async (tx) =>
-      owned(await tx.get<ActionReceipt>("action", id), owner),
-    );
+    return this.store.transaction(async (tx) => {
+      const action = owned(await tx.get<ActionReceipt>("action", id), owner);
+      if (!action.providerId || !action.operation.startsWith("message.")) return action;
+      return withMessageDelivery(action, await tx.get<MessageDelivery>("message-delivery", deliveryKey(action.connectionId, action.providerId)));
+    });
   }
   async result(owner: string, id: string) {
     const a = await this.action(owner, id);
@@ -928,9 +957,13 @@ export class Engine {
     return { action: a, input };
   }
   async actions(owner: string) {
-    return this.store.transaction((tx) =>
-      tx.list<ActionReceipt>("action", owner),
-    );
+    return this.store.transaction(async (tx) => {
+      const actions = await tx.list<ActionReceipt>("action", owner);
+      if (!actions.some((a) => a.providerId && a.operation.startsWith("message."))) return actions;
+      const records = new Map((await tx.list<MessageDelivery>("message-delivery", owner)).map(row => [row.id, row]));
+      return actions.map(a => a.providerId && a.operation.startsWith("message.")
+        ? withMessageDelivery(a, records.get(deliveryKey(a.connectionId, a.providerId))) : a);
+    });
   }
   async cancel(owner: string, id: string) {
     return this.store.transaction(async (tx) => {
@@ -952,6 +985,7 @@ export class Engine {
     type: string,
     content: unknown,
     guard?: (tx: Transaction) => Promise<void>,
+    onNewEvent?: (tx: Transaction) => Promise<void>,
   ) {
     const c = await this.connection(owner, connectionId);
     must(c.status === "ready", "connection_not_ready");
@@ -971,6 +1005,7 @@ export class Engine {
       await guard?.(tx);
       const old = await tx.get<EventEnvelope>("event", id);
       if (old) return old;
+      await onNewEvent?.(tx);
       const event: EventEnvelope = {
         id,
         version: 1,
