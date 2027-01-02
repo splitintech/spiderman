@@ -40,14 +40,32 @@ try {
     { stdio: "pipe" },
   );
   started = true;
+  const connection = `postgresql://spidertest@localhost`;
+  const address = `host=${encodeURIComponent(socket)}&port=55439`;
+  execFileSync(
+    join(bin, "createdb"),
+    [
+      "--maintenance-db",
+      `${connection}/postgres?${address}`,
+      "spiderman_restore",
+    ],
+    { stdio: "pipe" },
+  );
   const result = spawnSync(
     process.execPath,
-    ["--test", "tests/postgres.test.mjs"],
+    [
+      "--test",
+      "--test-concurrency=1",
+      "tests/postgres.test.mjs",
+      "tests/runtime-process.test.mjs",
+    ],
     {
       stdio: "inherit",
       env: {
         ...process.env,
-        SPIDERMAN_TEST_DATABASE_URL: `postgresql://spidertest@localhost/postgres?host=${encodeURIComponent(socket)}&port=55439`,
+        PG_BINDIR: bin,
+        SPIDERMAN_TEST_DATABASE_URL: `${connection}/postgres?${address}`,
+        SPIDERMAN_TEST_DATABASE_RESTORE_URL: `${connection}/spiderman_restore?${address}`,
       },
     },
   );

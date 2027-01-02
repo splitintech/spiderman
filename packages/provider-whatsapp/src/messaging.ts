@@ -1,10 +1,13 @@
 import { z } from "zod";
+import { businessMedia, businessMediaOperations } from "./business-media.js";
 import { ConnectorError, type Operation } from "@splitin/spiderman-contracts";
 import type { Provider, ProviderContext } from "@splitin/spiderman-core";
 import {
+  binary,
   json,
   required,
   localEndpoint,
+  stagedMediaBytes,
   type Http,
 } from "@splitin/spiderman-provider-kit";
 const address = z.string().min(1).max(300),
@@ -18,6 +21,21 @@ const send: Operation = {
   input: sendSchema,
   recipientKeys: ["recipient"],
 };
+const replyTo = z.string().min(1).max(512).optional();
+const businessText = z.object({ recipient: phone, text, replyTo }).strict();
+const media = z.object({
+  recipient: phone,
+  mediaType: z.enum(["image", "video", "audio", "document"]),
+  mediaId: z.string().regex(/^\d{1,64}$/),
+  caption: z.string().min(1).max(1024).optional(),
+  filename: z.string().min(1).max(240).optional(),
+  replyTo,
+}).strict().superRefine((value, ctx) => {
+  if (value.filename && value.mediaType !== "document")
+    ctx.addIssue({ code: "custom", message: "filename_only_for_documents" });
+  if (value.caption && value.mediaType === "audio")
+    ctx.addIssue({ code: "custom", message: "caption_unavailable_for_audio" });
+});
 export class WhatsAppBusinessProvider implements Provider {
   readonly manifest = {
     provider: "whatsapp-business",
@@ -25,7 +43,9 @@ export class WhatsAppBusinessProvider implements Provider {
     transport: "whatsapp-business",
     qualification: "automated_only" as const,
     operations: [
-      send,
+      ...businessMediaOperations,
+      { ...send, input: businessText },
+      { ...send, name: "message.media", input: media },
       {
         name: "message.template",
         risk: "write" as const,
@@ -65,22 +85,23 @@ export class WhatsAppBusinessProvider implements Provider {
   ) {
     const spec = this.manifest.operations.find((o) => o.name === name);
     if (!spec) throw new ConnectorError("operation_unavailable");
+    if (name.startsWith("media."))
+      return businessMedia(this.http, this.graphVersion, name, raw, ctx);
     const a = spec.input.parse(raw) as any;
     // Meta enforces the service window and approved templates; rejected sends stay failures.
-    const body =
-      name === "message.send"
-        ? {
-            messaging_product: "whatsapp",
-            to: a.recipient,
-            type: "text",
-            text: { body: a.text },
-          }
-        : {
-            messaging_product: "whatsapp",
-            to: a.recipient,
-            type: "template",
-            template: { name: a.name, language: { code: a.language } },
-          };
+    const body: Record<string, unknown> = { messaging_product: "whatsapp", to: a.recipient };
+    if (name === "message.send") {
+      body.type = "text";
+      body.text = { body: a.text };
+    } else if (name === "message.media") {
+      body.type = a.mediaType;
+      body[a.mediaType] = { id: a.mediaId, ...(a.caption ? { caption: a.caption } : {}),
+        ...(a.filename ? { filename: a.filename } : {}) };
+    } else {
+      body.type = "template";
+      body.template = { name: a.name, language: { code: a.language } };
+    }
+    if (a.replyTo) body.context = { message_id: a.replyTo };
     const data = await json(
       this.http,
       `https://graph.facebook.com/${this.graphVersion}/${encodeURIComponent(required(ctx.credentials, "phoneNumberId"))}/messages`,
@@ -105,6 +126,7 @@ export class MatrixMessagesProvider implements Provider {
       {
         ...send,
         name: "message.send",
+        resourceKeys: ["recipient"],
         input: z
           .object({
             recipient: address,
@@ -114,11 +136,47 @@ export class MatrixMessagesProvider implements Provider {
           .strict(),
       },
       {
+        ...send,
+        name: "message.media",
+        scopes: ["messages.media"],
+        resourceKeys: ["recipient"],
+        explicitResource: true,
+        requiresReview: true,
+        stagingKeys: ["contentBase64"],
+        input: z
+          .object({
+            recipient: address,
+            transport: z.enum(["rcs", "mms"]),
+            filename: z.string().regex(/^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,119}$/),
+            contentType: z.enum([
+              "image/png",
+              "image/jpeg",
+              "video/mp4",
+              "audio/mpeg",
+            ]),
+            contentBase64: z.string().min(4).max(8_000_000),
+          })
+          .strict(),
+      },
+      {
         name: "message.history",
         risk: "read" as const,
         scopes: ["messages"],
         input: z.object({ roomId: address, from: address.optional() }).strict(),
         resourceKeys: ["roomId"],
+      },
+      {
+        name: "message.changes",
+        risk: "read" as const,
+        scopes: ["messages"],
+        resourceKeys: ["roomId"],
+        explicitResource: true,
+        input: z
+          .object({
+            roomId: address,
+            since: z.string().min(1).max(5000).optional(),
+          })
+          .strict(),
       },
     ],
   };
@@ -134,8 +192,59 @@ export class MatrixMessagesProvider implements Provider {
         "GET",
         required(c, "accessToken"),
       );
-    if (!who.user_id) throw new ConnectorError("matrix_identity_unverified");
-    return { accountId: who.user_id, scopes: ["messages"] };
+    if (typeof who.user_id !== "string" || !who.user_id.startsWith("@"))
+      throw new ConnectorError("matrix_identity_unverified");
+    if (typeof who.device_id !== "string" || who.device_id !== c.deviceId)
+      throw new ConnectorError("matrix_device_unverified");
+    const rooms = z
+      .record(
+        z.string().regex(/^![^\s:]+:[^\s]+$/),
+        z
+          .object({
+            transport: z.enum(["rcs", "sms", "mms"]),
+            owner: z.string(),
+          })
+          .strict(),
+      )
+      .parse(c.rooms);
+    if (Object.keys(rooms).length === 0 || Object.keys(rooms).length > 100)
+      throw new ConnectorError("matrix_rooms_invalid");
+    for (const [room, binding] of Object.entries(rooms)) {
+      if (binding.owner !== who.user_id)
+        throw new ConnectorError("bridge_transport_unverified");
+      await this.requireMembership(
+        origin,
+        required(c, "accessToken"),
+        room,
+        who.user_id,
+      );
+    }
+    return {
+      accountId: who.user_id,
+      scopes: [
+        "messages",
+        ...(c.mediaEnabled === true ? ["messages.media"] : []),
+      ],
+    };
+  }
+
+  private async requireMembership(
+    origin: string,
+    token: string,
+    room: string,
+    accountId: string,
+    signal?: AbortSignal,
+  ) {
+    const member = await json(
+      this.http,
+      `${origin}/_matrix/client/v3/rooms/${encodeURIComponent(room)}/state/m.room.member/${encodeURIComponent(accountId)}`,
+      "GET",
+      token,
+      undefined,
+      signal,
+    );
+    if (member.membership !== "join")
+      throw new ConnectorError("matrix_room_not_joined");
   }
   async execute(
     name: string,
@@ -146,6 +255,38 @@ export class MatrixMessagesProvider implements Provider {
     if (!spec) throw new ConnectorError("operation_unavailable");
     const a = spec.input.parse(raw) as any,
       origin = localEndpoint(ctx.credentials, this.origins);
+    const room = a.roomId ?? a.recipient;
+    // The recorded Google Messages transport is checked before any Matrix call.
+    const bindings = ctx.credentials.rooms as
+        Record<string, { transport: string; owner: string }> | undefined,
+      binding = bindings?.[room];
+    if (
+      !binding ||
+      binding.owner !== ctx.connection.accountId ||
+      (a.transport !== undefined && binding.transport !== a.transport)
+    )
+      throw new ConnectorError("bridge_transport_unverified");
+    const token = required(ctx.credentials, "accessToken"),
+      current = await json(
+        this.http,
+        origin + "/_matrix/client/v3/account/whoami",
+        "GET",
+        token,
+        undefined,
+        ctx.signal,
+      );
+    if (
+      current.user_id !== ctx.connection.accountId ||
+      current.device_id !== required(ctx.credentials, "deviceId")
+    )
+      throw new ConnectorError("matrix_device_unverified");
+    await this.requireMembership(
+      origin,
+      token,
+      room,
+      ctx.connection.accountId,
+      ctx.signal,
+    );
     if (name === "message.history") {
       const data = await json(
         this.http,
@@ -155,23 +296,87 @@ export class MatrixMessagesProvider implements Provider {
           "/messages?dir=b&limit=50" +
           (a.from ? "&from=" + encodeURIComponent(a.from) : ""),
         "GET",
-        required(ctx.credentials, "accessToken"),
+        token,
         undefined,
         ctx.signal,
       );
       return { data };
     }
-    // Room membership is not sufficient to prove a Google Messages transport. A
-    // bridge-maintained room binding must be configured, and no SMS fallback occurs.
-    const bindings = ctx.credentials.rooms as
-        Record<string, { transport: string; owner: string }> | undefined,
-      binding = bindings?.[a.recipient];
-    if (
-      !binding ||
-      binding.owner !== ctx.connection.accountId ||
-      binding.transport !== a.transport
-    )
-      throw new ConnectorError("bridge_transport_unverified");
+    if (name === "message.changes") {
+      const query = new URLSearchParams({
+        timeout: "0",
+        filter: JSON.stringify({
+          presence: { types: [] },
+          room: {
+            rooms: [room],
+            timeline: { types: ["m.room.message"], limit: 100 },
+            state: { types: [] },
+            ephemeral: { types: [] },
+            account_data: { types: [] },
+          },
+        }),
+      });
+      if (a.since) query.set("since", a.since);
+      const data = await json(
+        this.http,
+        origin + "/_matrix/client/v3/sync?" + query,
+        "GET",
+        token,
+        undefined,
+        ctx.signal,
+      );
+      return {
+        data: {
+          nextBatch: data.next_batch,
+          roomOwner: ctx.connection.accountId,
+          timeline: data.rooms?.join?.[room]?.timeline,
+        },
+      };
+    }
+    let content: Record<string, unknown> = { msgtype: "m.text", body: a.text };
+    if (name === "message.media") {
+      if (ctx.credentials.mediaEnabled !== true)
+        throw new ConnectorError("matrix_media_not_enabled");
+      const bytes = stagedMediaBytes(a.contentBase64);
+      const uploaded = await binary(
+        this.http,
+        origin +
+          "/_matrix/media/v3/upload?filename=" +
+          encodeURIComponent(a.filename),
+        {
+          method: "POST",
+          headers: {
+            Authorization: "Bearer " + token,
+            "Content-Type": a.contentType,
+          },
+          body: new Uint8Array(bytes),
+          signal: ctx.signal,
+          maxBytes: 50000,
+        },
+      );
+      let uri: unknown;
+      try {
+        uri = JSON.parse(uploaded.bytes.toString("utf8")).content_uri;
+      } catch {}
+      const matrixServer = ctx.connection.accountId.slice(
+        ctx.connection.accountId.indexOf(":") + 1,
+      );
+      const prefix = "mxc://" + matrixServer + "/";
+      if (
+        typeof uri !== "string" ||
+        !uri.startsWith(prefix) ||
+        !/^[A-Za-z0-9_-]{1,250}$/.test(uri.slice(prefix.length))
+      )
+        throw new ConnectorError("matrix_media_receipt_invalid", true);
+      await ctx.checkpoint?.({ matrixMediaUri: uri });
+      const mediaType = String(a.contentType).split("/")[0];
+      content = {
+        msgtype: "m." + mediaType,
+        body: a.filename,
+        url: uri,
+        info: { mimetype: a.contentType, size: bytes.length },
+      };
+    }
     const data = await json(
       this.http,
       origin +
@@ -180,8 +385,8 @@ export class MatrixMessagesProvider implements Provider {
         "/send/m.room.message/" +
         ctx.actionId,
       "PUT",
-      required(ctx.credentials, "accessToken"),
-      { msgtype: "m.text", body: a.text },
+      token,
+      content,
       ctx.signal,
     );
     if (!data.event_id)
@@ -223,11 +428,14 @@ export class WhatsAppPersonalProvider implements Provider {
     a: Record<string, unknown>,
     ctx: ProviderContext,
   ) {
+    if (_name !== "message.send")
+      throw new ConnectorError("operation_unavailable");
     const input = sendSchema.parse(a),
       session = this.sessionFor(required(ctx.credentials, "sessionId"));
     if (!session.ready() || session.accountId !== ctx.connection.accountId)
       throw new ConnectorError("paired_device_unavailable");
     try {
+      await ctx.beforeDispatch?.();
       const data = await session.send(input.recipient, input.text);
       if (!data.id) throw new ConnectorError("send_receipt_missing", true);
       return {
