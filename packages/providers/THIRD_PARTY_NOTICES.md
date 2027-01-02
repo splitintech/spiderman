@@ -10,7 +10,7 @@ BlueBubbles and Plivo adapters implement public HTTP contracts. Existing applica
 
 [mautrix/gmessages](https://github.com/mautrix/gmessages) is an independently installed AGPL service. No AGPL bridge implementation is vendored, linked or relicensed here. Personal Google Messages requires a compatible Matrix homeserver, that bridge and device pairing. This client uses the Matrix HTTP interface and has no blanket upstream compatibility claim.
 
-The personal WhatsApp session interface currently requires a supplied paired-session implementation. Baileys is not vendored or silently installed. A pinned, tested Baileys helper and device qualification are pending.
+The opt-in personal WhatsApp adapter uses the MIT `@whiskeysockets/baileys` 7.4.0 package maintained by WhiskeySockets. npm installs it as a separate dependency. Physical-device qualification is pending.
 
 `packages/mail-mime/src/index.ts` also adapts the MIT MIME builder from the same public Carl Allen commit. Copyright (c) 2026 SplitInTech. Changes introduce a generic transport-only input contract, the X-Spiderman-Key header and bounded attachments. Campaign behavior is not imported. A compatible thin adapter in Carl Allen preserves its MIME boundary and legacy idempotency header. Consumer tests pass locally; publishing the dependency and merging the consumer change remain pending.
 

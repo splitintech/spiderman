@@ -144,11 +144,17 @@ export function baileysDevice(): PersonalDeviceFactory {
           async send(recipient, content, guard) {
             await check();
             await guard?.();
-            const sent = await withAbort(
-              sock.sendMessage(recipient.slice(1) + "@s.whatsapp.net", content),
-              signal,
-            );
-            await check();
+            signal.throwIfAborted();
+            let sent;
+            try {
+              sent = await withAbort(
+                sock.sendMessage(recipient.slice(1) + "@s.whatsapp.net", content),
+                signal,
+              );
+              await check();
+            } catch {
+              throw new ConnectorError("personal_send_uncertain", true);
+            }
             if (!sent?.key.id)
               throw new ConnectorError("send_receipt_missing", true);
             return sent.key.id;

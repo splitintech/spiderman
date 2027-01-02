@@ -123,7 +123,8 @@ export class PairedWhatsAppProvider implements Provider {
             content,
             ctx.beforeDispatch,
           );
-        } catch {
+        } catch (error) {
+          if (error instanceof ConnectorError) throw error;
           throw new ConnectorError("personal_send_uncertain", true);
         }
         return { providerId, data: { providerId, delivery: "submitted" } };
