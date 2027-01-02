@@ -4,6 +4,7 @@ import nodemailer from "nodemailer";
 import { ConnectorError, type Operation } from "@splitin/spiderman-contracts";
 import type { Provider, ProviderContext } from "@splitin/spiderman-core";
 import { required, buildMime } from "@splitin/spiderman-provider-kit";
+import type { ImapTokenBroker } from "./token-broker.js";
 const id = z.number().int().positive(),
   folder = z.string().min(1).max(300);
 export class ImapSmtpProvider implements Provider {
@@ -157,7 +158,7 @@ export class ImapSmtpProvider implements Provider {
       },
     ] satisfies Operation[],
   };
-  constructor(readonly allowedHosts: readonly string[]) {}
+  constructor(readonly allowedHosts: readonly string[], readonly tokenBroker?: ImapTokenBroker) {}
   config(c: Record<string, unknown>, kind: "imap" | "smtp") {
     const host = required(c, kind + "Host");
     if (!this.allowedHosts.includes(host) || /[/@:\s]/.test(host))
@@ -240,6 +241,7 @@ export class ImapSmtpProvider implements Provider {
     const spec = this.manifest.operations.find((o) => o.name === name);
     if (!spec) throw new ConnectorError("operation_unavailable");
     const a = spec.input.parse(raw) as any;
+    ctx = await this.renewToken(ctx);
     if (name === "mail.send") {
       if (a.sentCopyFolder && ctx.credentials.sentFolder !== a.sentCopyFolder)
         throw new ConnectorError("sent_folder_unverified");
@@ -549,6 +551,27 @@ export class ImapSmtpProvider implements Provider {
     } finally {
       await imap.logout().catch(() => {});
     }
+  }
+
+  private async renewToken(ctx: ProviderContext): Promise<ProviderContext> {
+    const credentials = ctx.credentials;
+    if (!this.tokenBroker || credentials.authType !== "oauth2" || typeof credentials.expiresAt !== "number" || credentials.expiresAt > Date.now() + 30000)
+      return ctx;
+    if (!ctx.updateCredentials) throw new ConnectorError("credential_rotation_unavailable");
+    await ctx.beforeDispatch?.();
+    const grant = await this.tokenBroker({
+      owner: ctx.connection.owner, connectionId: ctx.connection.id,
+      accountId: ctx.connection.accountId, imapHost: required(credentials, "imapHost"),
+      smtpHost: required(credentials, "smtpHost"),
+    }, ctx.signal);
+    if (grant.accountId !== ctx.connection.accountId || grant.expiresAt <= Date.now() + 30000 || !grant.accessToken)
+      throw new ConnectorError("mail_broker_grant_invalid");
+    const next = { ...credentials, accessToken: grant.accessToken, expiresAt: grant.expiresAt };
+    const identity = await this.verify(next);
+    if (identity.accountId !== ctx.connection.accountId || !identity.scopes.includes("mail"))
+      throw new ConnectorError("refreshed_account_mismatch");
+    await ctx.updateCredentials(next, identity.scopes);
+    return { ...ctx, credentials: next };
   }
 
   private async saveSentCopy(

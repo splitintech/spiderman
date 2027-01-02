@@ -6,7 +6,8 @@ export function refreshing(provider: Provider, http: Http = fetch): Provider {
   return {
     ...provider,
     manifest: provider.manifest,
-    verify: (credentials) => provider.verify(credentials),
+    verify: (credentials, owner) => provider.verify(credentials, owner),
+    verifyResources: provider.verifyResources?.bind(provider),
     execute: async (operation, input, context) => {
       const c = context.credentials;
       if (

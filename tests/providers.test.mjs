@@ -126,7 +126,7 @@ test("selected-resource policy blocks other Drive files and broad search", async
       }),
       /broad_resource_grant_required/,
     );
-    assert.equal(fetched, 1);
+    assert.equal(fetched, 2);
     const action = await engine.submit("alice", {
       connectionId: c.id,
       operation: "drive.get",
@@ -138,6 +138,37 @@ test("selected-resource policy blocks other Drive files and broad search", async
   } finally {
     await store.close();
   }
+});
+test("Drive and Sheets apply exact owner-selected resources only after the provider confirms access", async () => {
+  const store = new SqliteStore(":memory:");
+  const engine = new Engine(store, new EncryptedVault(store, Buffer.alloc(32, 4)));
+  let deleted = false;
+  const requests = [];
+  try {
+    for (const provider of ["google-drive", "google-sheets"]) {
+      const p = new GoogleProvider(provider, async (input, opts) => {
+        const url = new URL(input);
+        const id = url.pathname.split("/").at(-1);
+        requests.push(url.pathname);
+        if (id === "tokeninfo") return Response.json({ email: "alice@example.test", scope: "https://www.googleapis.com/auth/drive.file" });
+        assert.equal(opts.method, "GET");
+        if (id === "unavailable") return new Response(null, { status: 403 });
+        return Response.json({ id, spreadsheetId: id, trashed: deleted });
+      });
+      engine.register(p);
+      const c = await engine.connect("alice", provider, { accessToken: "fixture" }, []);
+      await assert.rejects(engine.resources("bob", c.id, ["selected"]), /not_found/);
+      await assert.rejects(engine.resources("alice", c.id, ["unavailable"]), /provider_permission_denied/);
+      assert.deepEqual((await engine.connection("alice", c.id)).resources, []);
+      deleted = true;
+      await assert.rejects(engine.resources("alice", c.id, ["selected"]), /resource_selection_unverified/);
+      deleted = false;
+      assert.deepEqual((await engine.resources("alice", c.id, ["selected"])).resources, ["selected"]);
+      const count = requests.length;
+      assert.deepEqual((await engine.resources("alice", c.id, [])).resources, []);
+      assert.equal(requests.length, count);
+    }
+  } finally { await store.close(); }
 });
 test("Graph pagination refuses credential exfiltration through an arbitrary nextLink", async () => {
   let calls = 0;

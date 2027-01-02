@@ -690,6 +690,22 @@ export class GoogleProvider implements Provider {
       ] as string[],
     };
   }
+  async verifyResources(credentials: Record<string, unknown>, resources: string[]) {
+    if (this.kind !== "google-drive" && this.kind !== "google-sheets") return;
+    if (resources.length > 100) throw new ConnectorError("resource_selection_limit");
+    const token = required(credentials, "accessToken");
+    for (const resource of resources) {
+      if (!/^[A-Za-z0-9_-]{1,250}$/.test(resource))
+        throw new ConnectorError("google_resource_id_invalid");
+      const sheets = this.kind === "google-sheets";
+      const url = sheets
+        ? `https://sheets.googleapis.com/v4/spreadsheets/${resource}?fields=spreadsheetId`
+        : `https://www.googleapis.com/drive/v3/files/${resource}?fields=id,trashed&supportsAllDrives=true`;
+      const metadata = await json(this.http, url, "GET", token);
+      if ((sheets ? metadata.spreadsheetId : metadata.id) !== resource || metadata.trashed === true)
+        throw new ConnectorError("resource_selection_unverified");
+    }
+  }
   async execute(
     operation: string,
     raw: Record<string, unknown>,

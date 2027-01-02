@@ -11,6 +11,12 @@ export interface ApiOperation {
   binary?: boolean;
 }
 export const apiOperations: ApiOperation[] = [
+  { name: "bind_calendar_booking", method: "POST", path: "/v1/calendar-bookings", request: "CalendarBookingBind", response: "CalendarBookingLink", status: 201 },
+  { name: "calendar_booking", method: "GET", path: "/v1/calendar-bookings/{booking_id}", response: "CalendarBookingLink" },
+  { name: "propose_calendar_booking", method: "POST", path: "/v1/calendar-bookings/{booking_id}/propose", request: "CalendarBookingChange", response: "ActionReceipt", status: 202 },
+  { name: "settle_calendar_booking", method: "POST", path: "/v1/calendar-bookings/{booking_id}/settle", response: "CalendarBookingSettlement" },
+  { name: "inspect_calendar_booking", method: "POST", path: "/v1/calendar-bookings/{booking_id}/inspect", response: "ActionReceipt", status: 202 },
+  { name: "accept_calendar_booking", method: "POST", path: "/v1/calendar-bookings/{booking_id}/accept", request: "CalendarBookingAccept", response: "CalendarBookingLink" },
   {
     name: "oauth_authorize",
     method: "POST",

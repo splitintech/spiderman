@@ -290,6 +290,23 @@ export const capabilitiesSchema = z
     ),
   })
   .strict();
+const bookingIdSchema = z.string().regex(/^[a-f0-9]{64}$/);
+const bookingRevision = z.number().int().nonnegative();
+export const bookingBindSchema = z.object({
+  hostBookingKey: z.string().min(1).max(300), connectionId: z.string().uuid(), calendarId: z.string().min(1).max(300),
+}).strict();
+export const bookingChangeSchema = z.object({
+  expectedRevision: bookingRevision,
+  event: z.record(z.string(), z.json()).optional(),
+  cancel: z.literal(true).optional(),
+}).strict().refine((change) => (change.cancel === true) !== (change.event !== undefined), "booking_change_invalid");
+export const bookingAcceptSchema = z.object({ expectedRevision: bookingRevision, evidenceActionId: bookingIdSchema }).strict();
+export const bookingLinkSchema = z.object({
+  id: bookingIdSchema, owner: z.string(), connectionId: z.string().uuid(), calendarId: z.string(),
+  eventId: z.string().optional(), etag: z.string().optional(), cancelled: z.boolean(), revision: bookingRevision,
+  pending: z.object({ actionId: bookingIdSchema.optional() }).optional(),
+});
+export const bookingSettlementSchema = z.object({ link: bookingLinkSchema, action: actionReceiptSchema.optional() });
 export interface ProviderResult {
   providerId?: string;
   data: unknown;
@@ -423,6 +440,11 @@ export const describeOperation = ({ input, ...operation }: Operation) => ({
   inputSchema: z.toJSONSchema(input),
 });
 export const jsonSchemas = () => ({
+  CalendarBookingBind: z.toJSONSchema(bookingBindSchema),
+  CalendarBookingChange: z.toJSONSchema(bookingChangeSchema),
+  CalendarBookingAccept: z.toJSONSchema(bookingAcceptSchema),
+  CalendarBookingLink: z.toJSONSchema(bookingLinkSchema),
+  CalendarBookingSettlement: z.toJSONSchema(bookingSettlementSchema),
   WebhookInput: z.toJSONSchema(webhookInputSchema, { io: "input" }),
   WebhookBinding: z.toJSONSchema(webhookBindingSchema, { io: "input" }),
   ReconcileInput: z.toJSONSchema(reconcileInputSchema, { io: "input" }),

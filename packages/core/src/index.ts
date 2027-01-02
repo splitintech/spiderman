@@ -70,7 +70,9 @@ export interface Provider {
   manifest: CapabilityManifest;
   verify(
     credentials: Record<string, unknown>,
+    owner?: string,
   ): Promise<{ accountId: string; scopes: string[] }>;
+  verifyResources?(credentials: Record<string, unknown>, resources: string[]): Promise<void>;
   execute(
     operation: string,
     input: Record<string, unknown>,
@@ -158,8 +160,11 @@ export class Engine {
     guard?: (tx: Transaction) => Promise<void>,
   ): Promise<Connection> {
     must(owner.length > 0, "owner_required");
-    const identity = await this.provider(provider).verify(credentials);
+    const adapter = this.provider(provider);
+    const identity = await adapter.verify(credentials, owner);
     must(identity.accountId, "provider_identity_missing");
+    const selected = [...new Set(resources.filter((value) => value !== "*"))];
+    if (selected.length) await adapter.verifyResources?.(credentials, selected);
     const id = randomUUID(),
       credentialRef = await this.vault.put(
         owner,
@@ -252,7 +257,8 @@ export class Engine {
       expectedRevision === undefined || prior.revision === expectedRevision,
       "connection_changed",
     );
-    const identity = await this.provider(prior.provider).verify(credentials);
+    const adapter = this.provider(prior.provider);
+    const identity = await adapter.verify(credentials, owner);
     must(identity.accountId === prior.accountId, "account_mismatch");
     if (resources !== undefined)
       must(
@@ -260,6 +266,8 @@ export class Engine {
           resources.every((r) => typeof r === "string" && r.length > 0),
         "invalid_resources",
       );
+    const selected = [...new Set((resources ?? []).filter((value) => value !== "*"))];
+    if (selected.length) await adapter.verifyResources?.(credentials, selected);
     const credentialRef = await this.vault.put(
       owner,
       "reconnection:" + id + ":" + randomUUID(),
@@ -321,9 +329,19 @@ export class Engine {
         resources.every((r) => typeof r === "string" && r.length > 0),
       "invalid_resources",
     );
+    const prior = await this.connection(owner, id);
+    must(prior.status === "ready", "connection_not_ready");
+    const selected = [...new Set(resources.filter((value) => value !== "*" && !prior.resources.includes(value)))];
+    const adapter = this.providers.get(prior.provider);
+    if (selected.length && adapter?.verifyResources) {
+      this.provider(prior.provider);
+      const credentials = await this.vault.get<Record<string, unknown>>(owner, prior.credentialRef);
+      await adapter.verifyResources(credentials, selected);
+    }
     return this.store.transaction(async (tx) => {
       const c = owned(await tx.get<Connection>("connection", id), owner);
       must(c.status === "ready", "connection_not_ready");
+      must(c.revision === prior.revision, "connection_changed");
       must(
         !(await tx.list<ActionReceipt>("action", owner)).some(
           (a) => a.connectionId === id && a.state === "running",
@@ -395,6 +413,7 @@ export class Engine {
           if (probe) {
             const identity = await this.provider(c.provider).verify(
               credentials,
+              owner,
             );
             if (identity.accountId !== actual.accountId)
               item.issues.push("account_mismatch");
@@ -783,6 +802,7 @@ export class Engine {
         "cursor",
         "sync",
         "calendar-booking-link",
+        "whatsapp-personal-session",
         "subscription",
         "voice",
         "oauth",

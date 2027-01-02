@@ -7,6 +7,7 @@ import {
 } from "@splitin/spiderman-provider-google";
 import { SqliteStore } from "@splitin/spiderman-store-sqlite";
 import { EncryptedVault } from "@splitin/spiderman-vault";
+import { createApp } from "@splitin/spiderman-server";
 
 test("canonical Calendar booking keeps one provider event across review, owner edit conflict, adoption, cancellation and restart", async () => {
   const store = new SqliteStore(":memory:");
@@ -79,6 +80,15 @@ test("canonical Calendar booking keeps one provider event across review, owner e
       connection.id,
       calendarId,
     );
+    const app = createApp(engine, { calendarBookings: broker, authenticate: async (token) =>
+      token === "fixture-human" ? { owner, kind: "human" } : { owner, kind: "agent" } });
+    const bookingPath = `/v1/calendar-bookings/${link.id}`;
+    const api = (path, actor, body) => app.request(path, { method: body ? "POST" : "GET", headers: {
+      Authorization: `Bearer fixture-${actor}`, "Content-Type": "application/json",
+    }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    assert.equal((await api(bookingPath, "agent")).status, 403);
+    assert.equal((await api(bookingPath + "/propose", "agent", { expectedRevision: 0, event: forecast })).status, 403);
+    assert.equal((await api(bookingPath, "human")).status, 200);
     await assert.rejects(broker.get("bob", link.id), /not_found/);
     await engine.policy(owner, {
       connectionId: connection.id,
@@ -87,7 +97,11 @@ test("canonical Calendar booking keeps one provider event across review, owner e
       expiresAt: Date.now() + 60000,
       maxActions: 2,
     });
-    const create = await broker.propose(owner, link.id, 0, { event: forecast });
+    const proposed = await api(bookingPath + "/propose", "human", { expectedRevision: 0, event: forecast });
+    assert.equal(proposed.status, 202);
+    const create = await proposed.json();
+    const publicLink = await (await api(bookingPath, "human")).json();
+    assert.deepEqual(publicLink.pending, { actionId: create.id });
     assert.equal(create.state, "awaiting_approval");
     assert.equal(await engine.runOnce(), undefined);
     broker = new CalendarBookingLinker(engine);

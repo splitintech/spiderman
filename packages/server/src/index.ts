@@ -13,6 +13,11 @@ import {
   syncInputSchema,
   voiceInputSchema,
   approvalInputSchema,
+  bookingAcceptSchema,
+  bookingBindSchema,
+  bookingChangeSchema,
+  bookingLinkSchema,
+  bookingSettlementSchema,
   subscriptionInputSchema,
   ConnectorError,
 } from "@splitin/spiderman-contracts";
@@ -36,6 +41,14 @@ export interface ServerOptions {
   reconciliation?: ReconciliationCoordinator;
   subscriptions?: SubscriptionCoordinator;
   requireWorker?: boolean;
+  calendarBookings?: {
+    bind(owner: string, key: string, connection: string, calendar: string): Promise<unknown>;
+    get(owner: string, booking: string): Promise<unknown>;
+    propose(owner: string, booking: string, revision: number, change: { event: Record<string, unknown> } | { cancel: true }): Promise<unknown>;
+    settle(owner: string, booking: string): Promise<unknown>;
+    inspectRemote(owner: string, booking: string): Promise<unknown>;
+    acceptRemote(owner: string, booking: string, revision: number, evidence: string): Promise<unknown>;
+  };
 }
 export function createApp(engine: Engine, options: ServerOptions) {
   const app = new Hono<{
@@ -94,7 +107,8 @@ export function createApp(engine: Engine, options: ServerOptions) {
   app.use("/v1/*", async (c, next) => {
     const path = new URL(c.req.url).pathname;
     const control =
-      c.req.method !== "GET" &&
+      path === "/v1/calendar-bookings" || path.startsWith("/v1/calendar-bookings/") ||
+      (c.req.method !== "GET" &&
       (path === "/v1/connections" ||
         (path.startsWith("/v1/connections/") && c.req.method !== "GET") ||
         path.startsWith("/v1/oauth/") ||
@@ -103,7 +117,7 @@ export function createApp(engine: Engine, options: ServerOptions) {
         path.startsWith("/v1/webhooks") ||
         path.startsWith("/v1/subscriptions") ||
         path.endsWith("/approve") ||
-        c.req.method === "DELETE");
+        c.req.method === "DELETE"));
     if (control && c.get("actorKind") !== "human")
       return c.json({ error: "human_control_required" }, 403);
     await next();
@@ -119,6 +133,28 @@ export function createApp(engine: Engine, options: ServerOptions) {
       ready ? 200 : 503,
     );
   });
+  const bookings = options.calendarBookings;
+  if (bookings) {
+    app.post("/v1/calendar-bookings", async (c) => {
+      const input = bookingBindSchema.parse(await c.req.json());
+      return c.json(bookingLinkSchema.parse(await bookings.bind(c.get("owner"), input.hostBookingKey, input.connectionId, input.calendarId)), 201);
+    });
+    app.get("/v1/calendar-bookings/:id", async (c) =>
+      c.json(bookingLinkSchema.parse(await bookings.get(c.get("owner"), c.req.param("id")))));
+    app.post("/v1/calendar-bookings/:id/propose", async (c) => {
+      const input = bookingChangeSchema.parse(await c.req.json());
+      const change = input.event === undefined ? { cancel: true as const } : { event: input.event };
+      return c.json(await bookings.propose(c.get("owner"), c.req.param("id"), input.expectedRevision, change), 202);
+    });
+    app.post("/v1/calendar-bookings/:id/settle", async (c) =>
+      c.json(bookingSettlementSchema.parse(await bookings.settle(c.get("owner"), c.req.param("id")))));
+    app.post("/v1/calendar-bookings/:id/inspect", async (c) =>
+      c.json(await bookings.inspectRemote(c.get("owner"), c.req.param("id")), 202));
+    app.post("/v1/calendar-bookings/:id/accept", async (c) => {
+      const input = bookingAcceptSchema.parse(await c.req.json());
+      return c.json(bookingLinkSchema.parse(await bookings.acceptRemote(c.get("owner"), c.req.param("id"), input.expectedRevision, input.evidenceActionId)));
+    });
+  }
   if (options.subscriptions) {
     app.get("/v1/subscriptions", async (c) =>
       c.json(await options.subscriptions!.list(c.get("owner"))),
