@@ -43,6 +43,8 @@ Configure one schedule per account/source/resource using `sync create` and JSON 
 
 Sources include `gmail.incoming`, `outlook.incoming`, `imap.incoming`, `calendar.changes`, `imessage.incoming` and broad-authorized `drive.changes`. Gmail and Graph use the `inbox` resource. IMAP uses the actual folder path. Calendar uses an authorized calendar ID. BlueBubbles polling uses a chat GUID explicitly selected on the connection. It stores each inbound message's GUID and timestamp and checks an overlapping recent window on later polls. Restart retains the cursor, and events deduplicate by the provider's message GUID.
 
+Enroll BlueBubbles with administrator-confirmed `deviceBinding.computerId` and `deviceBinding.account` to pin the Mac and Messages account across relays. Add the replacement HTTPS relay to the operator allowlist before reconnecting the same account. To restore an offline spool, submit a `message.spool` read with the selected `chatGuid` and provider `messageIds`, then run `spiderman imessage-spool CONNECTION_ID ACTION_ID` on the completed read. The owner receives the deduplicated event IDs and any missing GUIDs.
+
 `android-messages.incoming` scopes Matrix synchronization to one explicitly selected room. It retains the Matrix cursor and deduplicates events by their original IDs. A limited timeline emits a gap with the history token. An owner can inspect the same room's authorized history starting there. Media commands require `mediaEnabled` and a selected RCS/MMS room and return a Matrix acceptance receipt. [Matrix Client-Server specification](https://spec.matrix.org/latest/client-server-api/).
 
 The worker persists each read command, cursor and event. Replayed events deduplicate by provider identity. Initial snapshots establish a cursor without copying personal history. Expired cursors produce an explicit gap event before a controlled bootstrap. Page budgets, backoff, pause/resume and blocked states bound recovery. A disconnected account cannot continue syncing.
@@ -60,6 +62,8 @@ Set `SPIDERMAN_WEBHOOK_ORIGIN` to the exact public HTTPS origin and create a rou
 - Outlook verifies the configured subscription ID and client state. Rich encrypted notifications are not supported.
 - Device-helper callbacks use a separate HMAC and bounded timestamp window.
 - Plivo verifies V3 form signatures against the configured public callback URL, rejects duplicate form keys/query parameters, and persists call events. Default inbound XML hangs up; an explicitly configured wait is bounded to 30 seconds. Provider auth tokens are not returned by route setup.
+
+For owned-number Plivo routing, configure `inboundRouting.number` and a plain-text `greeting`, allowlisted HTTPS `answerUrl`, or both when creating the verified route. A signed incoming answer request for that enrolled number receives the requested greeting and a POST handoff to the configured answer endpoint. Status callbacks remain separate receipt events.
 
 Bind subscription/resource IDs using `PATCH /v1/webhooks/{id}`. Persisted ingress wakes matching polling schedules. Acknowledgment follows durable writes. Provider subscriptions are managed through durable commands as described below. Cloud Pub/Sub topics, Google publisher permissions and push delivery OIDC configuration remain operator infrastructure prerequisites; this toolkit does not create a cloud project. Polling remains independently available.
 

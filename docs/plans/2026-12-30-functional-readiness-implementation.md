@@ -87,13 +87,15 @@ Review these against the [development branch adapter matrix](https://github.com/
 
 - Build the locked source checkout. `npm run build`.
 - Run the disposable PostgreSQL path. `npm run test:postgres`.
-- Exercise the package installation contract. `npm run test:install`.
+- Exercise the package installation contract. Run `npm run pack:all`, build the wheel with `python3 -m pip wheel --no-deps ./python --wheel-dir artifacts/python`, and run `npm run test:install`.
 - Check operator UI behavior. `npm run test:browser`.
 - Launch the built local stdio server for a configured test agent. `node packages/cli/dist/index.js mcp`.
 
 ## Implementation record · 1 January 2027
 
 The candidate integrates the ten commits from draft [PR #1](https://github.com/splitintech/spiderman/pull/1) at `4c61c53ae0aee9682312d81b2ad1aa795b28a6bf` and preserves the audited default's walkthrough and plan commits. The lockfile resolves Hono 4.13.28 and cross-spawn 7.1.2. Both starting refs reproduced the dependency failure. The patched `npm audit --audit-level=high` returned zero vulnerabilities.
+
+The pre-supplemental integration checkpoint `3c5b167` passed 109 source cases and skipped the PostgreSQL-only case in the default run. The separate native test run passed all three cases, including the SQLite and PostgreSQL service-process restores. All 12 Chromium/WebKit checks passed. The final supplemental candidate adds fixture coverage for the pinned relay, scoped spool import and signed inbound phone handoff. These checks use synthetic upstreams and accounts.
 
 | Step | Source and local evidence | Release or operator gate |
 | --- | --- | --- |
@@ -117,10 +119,10 @@ The candidate integrates the ten commits from draft [PR #1](https://github.com/s
 | Google Calendar | Calendar cursor expiry records a gap and bounded recovery snapshot. The ordinary CLI and human-only HTTP routes control a stable provider event using explicit host decisions, expected revisions and ETags. The fixture covers recurrence across a clock change, conflict, adoption, cancel and restart. | Wire the booking host's domain state updates and qualify real subscriptions and the two-way lifecycle in the authorized host environment. |
 | WhatsApp Business | Reviewed media upload/download/delete/send, signed text/media ingress and state tied to the original durable action. Fixtures cover early callback, duplicate delivery and sender isolation. | Qualify the approved Meta sender/template, authorized test conversation and media on the actual devices. |
 | WhatsApp personal | Pinned Baileys 7.4.0 CLI enrollment, protected owner sessions, explicit peer scopes, reviewed text/image dispatch and durable inbound catch-up. An owner can unpair and withdraw the connection. | Qualify pairing, restart, delivery and unpairing on a consenting physical device. Direct peers are the supported scope. Group and incoming attachment-byte workflows remain open. |
-| iMessage / BlueBubbles | Text/history and approved attachment send are scoped to the selected chat. Timestamp and GUID-based polling persists inbound IDs, deduplicates replays and resumes after restart. | Physical Mac/device enrollment, outbound helper, legacy spool import and relay migration remain open. Verify history, group attachments and transport receipts on authorized devices. |
+| iMessage / BlueBubbles | Text/history and approved attachment send are scoped to the selected chat. Mac and Messages-account binding checks support same-device relay migration. The owner can import a verified bounded spool by provider GUID. The feed persists inbound IDs and deduplicates after restart. | Qualify actual Mac/device enrollment, relay rotation and recovery with a consenting test account. Verify history, group attachments and device receipts. |
 | Android Messages | Verified Matrix user, device and room membership at enrollment and dispatch. Stable Matrix transaction ID, bounded RCS/MMS media, room polling cursor and limited-timeline gap evidence. Bridge acceptance remains separately visible. | Install and pin the actual mautrix deployment. Verify paired phone ownership and independent RCS, SMS and MMS outcomes and recovery. |
 | RCS for Business | Agent and recipient capability probes, stable text/media message IDs, authenticated ingress and normalized signed delivery evidence. Fixtures cover verification and redelivery. | Qualify the approved brand and agent with a supported consenting carrier recipient. Verify challenge delivery, media capability changes and actual device receipts. |
-| Plivo | Owned caller, bounded calls, signed V3 callbacks, recording and transfer controls. Transcription is an explicit reviewed operation limited to a selected call and matching verified recording. | Advanced inbound routing remains open. Qualify consented inbound/outbound audio, provider final state and handoff, recording and transcript quality with an authorized account. |
+| Plivo | Owned caller, bounded calls, signed V3 callbacks, recording and transfer controls. Transcription is reviewed and limited to a selected call and matching recording. Verified inbound numbers can play an opt-in greeting and hand off to an allowlisted HTTPS answer application. | Qualify consented inbound/outbound audio, provider final state and handoff, recording and transcript quality with an authorized account. |
 | Ozzy | Durable owned enrollment, audition, activation approval, generation and retrieval. Inbound event identity binds delivery to the enrolled conversation and revision, and recovered evidence can resume a held stage without a duplicate mutation. | Verify live concurrency and revocation with two consented owners, audio quality, the authenticated artifact gateway and delivery to each approved channel. |
 
 ## Recovery and handoff
